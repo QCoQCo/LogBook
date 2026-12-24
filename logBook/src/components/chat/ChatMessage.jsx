@@ -56,6 +56,50 @@ const formatMessageTimestamp = (timestamp) => {
     }
 };
 
+const YOUTUBE_HOSTS = [
+    'youtube.com',
+    'www.youtube.com',
+    'm.youtube.com',
+    'music.youtube.com',
+    'youtu.be',
+];
+
+const parseHttpUrl = (value) => {
+    if (typeof value !== 'string') return null;
+    try {
+        const url = new URL(value);
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+    } catch {
+        return null;
+    }
+};
+
+// 채팅 본문은 누구나 직접 입력할 수 있으므로, 형식이 맞고 YouTube 링크인 경우만 음악 카드로 인정
+const parseMusicShare = (text) => {
+    try {
+        const parsed = JSON.parse(text);
+        if (parsed?.type !== 'music_share' || !parsed.musicData) return null;
+
+        const { title, link, thumbnail, playlistTitle, contentId } = parsed.musicData;
+        const linkUrl = parseHttpUrl(link);
+        if (!linkUrl || !YOUTUBE_HOSTS.includes(linkUrl.hostname)) return null;
+
+        const toText = (value) => (typeof value === 'string' ? value : '');
+        return {
+            text: toText(parsed.text),
+            musicData: {
+                title: toText(title),
+                link: linkUrl.href,
+                thumbnail: parseHttpUrl(thumbnail)?.href ?? '/img/icon-image.png',
+                playlistTitle: toText(playlistTitle),
+                contentId: ['string', 'number'].includes(typeof contentId) ? contentId : '',
+            },
+        };
+    } catch {
+        return null; // JSON이 아니면 일반 메시지
+    }
+};
+
 const ChatMessage = ({
     messages,
     currentUser,
@@ -121,29 +165,16 @@ const ChatMessage = ({
                 : null;
 
             // 음악 공유 메시지 파싱
-            let musicData = null;
-            let displayText = message.text;
-            let isMusicShare = false;
-
-            try {
-                const parsedMessage = JSON.parse(message.text);
-                if (parsedMessage.type === 'music_share' && parsedMessage.musicData) {
-                    isMusicShare = true;
-                    musicData = parsedMessage.musicData;
-                    displayText = parsedMessage.text;
-                }
-            } catch (error) {
-                // JSON 파싱 실패 시 일반 메시지로 처리
-            }
+            const musicShare = parseMusicShare(message.text);
 
             return {
                 ...message,
                 isOwnMessage,
                 profilePhoto,
                 displayNickName,
-                isMusicShare,
-                musicData,
-                displayText,
+                isMusicShare: !!musicShare,
+                musicData: musicShare?.musicData ?? null,
+                displayText: musicShare ? musicShare.text : message.text,
             };
         });
     }, [messages, currentUser.id, getUserProfilePhoto]);

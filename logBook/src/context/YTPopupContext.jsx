@@ -5,7 +5,9 @@ const YTPopupContext = createContext(null);
 
 let popupWindow = null;
 let _lastInitPayload = null;
-let _initOrigin = null;
+
+// 팝업은 항상 같은 출처이므로 '*'로 보내지 않는다
+const postToPopup = (message) => popupWindow.postMessage(message, window.location.origin);
 
 function extractYouTubeID(url) {
     if (!url || typeof url !== 'string') return null;
@@ -56,30 +58,13 @@ export const YTPopupProvider = ({ children }) => {
             videoId: extractYouTubeID(p.link || ''),
         }));
 
-        console.log('[YTPopupContext] Sending data to popup:', {
-            count: data.length,
-            firstItemId: data[0]?.id,
-            data: data,
-        });
-
         try {
             if (popupWindow && !popupWindow.closed) {
                 try {
                     popupWindow.focus();
                 } catch (e) {}
-                try {
-                    popupWindow.postMessage(
-                        { cmd: 'append', items: data },
-                        window.location.origin || '*',
-                    );
-                } catch (e) {
-                    popupWindow.postMessage({ cmd: 'append', items: data }, '*');
-                }
-                try {
-                    popupWindow.postMessage({ cmd: 'playLast' }, window.location.origin || '*');
-                } catch (e) {
-                    popupWindow.postMessage({ cmd: 'playLast' }, '*');
-                }
+                postToPopup({ cmd: 'append', items: data });
+                postToPopup({ cmd: 'playLast' });
                 return popupWindow;
             }
         } catch (err) {
@@ -108,9 +93,7 @@ export const YTPopupProvider = ({ children }) => {
             startIndex: Number(startIndex) || 0,
             opts: opts || {},
         };
-        var origin = window.location.origin || '*';
         _lastInitPayload = initPayload;
-        _initOrigin = origin;
 
         var t = setInterval(function () {
             tries++;
@@ -121,17 +104,13 @@ export const YTPopupProvider = ({ children }) => {
             }
             try {
                 // 데이터 유실 방지: 팝업창 로드 여부에 관계없이 초기 데이터 전송 시도
-                popupWindow.postMessage(initPayload, origin);
+                postToPopup(initPayload);
 
                 // 전송 성공 시 주기를 늦추거나 검증 로직 추가 가능
                 if (tries > 2) {
-                    popupWindow.postMessage({ cmd: 'ping' }, origin); // 활성화 체크
+                    postToPopup({ cmd: 'ping' }); // 활성화 체크
                 }
-            } catch (e) {
-                try {
-                    popupWindow.postMessage(initPayload, '*');
-                } catch (e) {}
-            }
+            } catch (e) {}
             if (tries >= maxTries) {
                 clearInterval(t);
             }
@@ -148,20 +127,15 @@ export const YTPopupProvider = ({ children }) => {
     const playTrackInPopup = useCallback((index) => {
         if (popupWindow && !popupWindow.closed) {
             try {
-                popupWindow.postMessage({ cmd: 'playIndex', index }, window.location.origin || '*');
+                postToPopup({ cmd: 'playIndex', index });
                 popupWindow.focus();
-            } catch (e) {
-                try {
-                    popupWindow.postMessage({ cmd: 'playIndex', index }, '*');
-                    popupWindow.focus();
-                } catch (e) {}
-            }
+            } catch (e) {}
         }
     }, []);
 
     useEffect(() => {
         function onMsg(ev) {
-            if (!popupWindow) return;
+            if (!popupWindow || ev.origin !== window.location.origin) return;
             if (ev.source !== popupWindow || !ev.data || !ev.data.cmd) return;
 
             switch (ev.data.cmd) {
@@ -173,11 +147,7 @@ export const YTPopupProvider = ({ children }) => {
                     break;
                 case 'request_init':
                     if (_lastInitPayload) {
-                        try {
-                            popupWindow.postMessage(_lastInitPayload, _initOrigin || '*');
-                        } catch (e) {
-                            popupWindow.postMessage(_lastInitPayload, '*');
-                        }
+                        postToPopup(_lastInitPayload);
                     }
                     break;
                 case 'nowPlaying':
