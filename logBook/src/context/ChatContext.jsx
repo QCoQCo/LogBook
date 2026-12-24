@@ -231,6 +231,15 @@ export const ChatProvider = ({ children }) => {
     const deleteChatRoom = useCallback(
         async (roomId) => {
             try {
+                const remaining = chatRoomList.filter((r) => r.id !== roomId);
+                const isCurrentRoom = currentChatRoom?.id === roomId;
+                const nextRoom = remaining.find((r) => !r.isPrivate) ?? null;
+
+                // 백엔드가 접근 정보를 지우면 구독이 권한 오류로 끊기므로 먼저 다른 방으로 이동
+                if (isCurrentRoom && nextRoom) {
+                    await switchChatRoom(nextRoom);
+                }
+
                 await handleAsyncOperation(
                     () => deleteChatRoomViaApi(roomId),
                     setLoading,
@@ -238,16 +247,15 @@ export const ChatProvider = ({ children }) => {
                     '채팅방 삭제에 실패했습니다.'
                 );
 
-                const remaining = chatRoomList.filter((r) => r.id !== roomId);
                 setChatRoomList(remaining);
-                if (currentChatRoom?.id === roomId) {
-                    setCurrentChatRoom(remaining.length > 0 ? remaining[0] : null);
+                if (isCurrentRoom && !nextRoom) {
+                    setCurrentChatRoom(null);
                 }
             } catch (err) {
                 throw new Error(err.response?.data?.message || '채팅방 삭제에 실패했습니다.');
             }
         },
-        [currentChatRoom, chatRoomList]
+        [currentChatRoom, chatRoomList, switchChatRoom]
     );
 
     // 실시간 접속 유저 관리 함수들 - userId=DB id, nickName, loginId=프로필 조회용
