@@ -558,15 +558,27 @@
             let _curIndex = 0;
             let _progressTimer = null; // [안정성] 타이머 변수 명시화
 
+            const DEFAULT_THUMBNAIL = '/img/logBook_logo.png';
+
+            /** http/https 이미지 주소만 허용하고, 그 외에는 기본 이미지로 대체 */
+            function safeThumbnail(value) {
+                try {
+                    const u = new URL(String(value || ''), location.origin);
+                    if (value && (u.protocol === 'https:' || u.protocol === 'http:')) return u.href;
+                } catch (e) {}
+                return DEFAULT_THUMBNAIL;
+            }
+
             /** 1. 데이터 정규화: id 필드 누락 방지 */
             function normalizeItem(it) {
                 if (!it) return null;
+                const videoId = String(it.videoId || '');
                 return {
                     id: String(it.id || it.contentId || it.videoId || Date.now() + Math.random()),
                     title: String(it.title || 'Untitled'),
                     link: String(it.link || ''),
-                    thumbnail: String(it.thumbnail || '/img/logBook_logo.png'),
-                    videoId: String(it.videoId || ''),
+                    thumbnail: safeThumbnail(it.thumbnail),
+                    videoId: /^[A-Za-z0-9_-]{11}$/.test(videoId) ? videoId : '',
                 };
             }
 
@@ -640,15 +652,24 @@
                     el.dataset.id = it.id;
                     el.dataset.index = idx;
 
+                    // 고정 마크업만 innerHTML로 넣고, 곡 데이터는 아래에서 속성·텍스트로 넣는다 (XSS 방지)
                     el.innerHTML = `
                         <div class="p-handle" title="Drag">☰</div>
-                        <div class="p-thumb"><img src="${it.thumbnail}" onerror="this.src='/img/logBook_logo.png'"/></div>
-                        <div class="p-meta"><div class="p-title">${it.title}</div></div>
+                        <div class="p-thumb"><img alt="" /></div>
+                        <div class="p-meta"><div class="p-title"></div></div>
                         <div class="p-actions">
                             <button class="act-play" title="재생">▶</button>
                             <button class="act-del" title="삭제">✕</button>
                         </div>
                     `;
+
+                    const img = el.querySelector('.p-thumb img');
+                    img.onerror = () => {
+                        img.onerror = null;
+                        img.src = DEFAULT_THUMBNAIL;
+                    };
+                    img.src = it.thumbnail;
+                    el.querySelector('.p-title').textContent = it.title;
 
                     el.querySelector('.act-play').onclick = (e) => {
                         e.stopPropagation();
@@ -714,7 +735,7 @@
 
                 // [고도화] 메인 앱에 현재 곡 인덱스 보고
                 if (window.opener) {
-                    window.opener.postMessage({ cmd: 'nowPlaying', index: i }, '*');
+                    window.opener.postMessage({ cmd: 'nowPlaying', index: i }, location.origin);
                 }
 
                 saveToStorage();
@@ -752,6 +773,9 @@
 
             /** 5. 메시지 통신 (Handshake) */
             window.addEventListener('message', (ev) => {
+                // 같은 사이트에서 보낸 메시지만 처리 (외부 사이트가 팝업을 열어 조작하는 것 방지)
+                if (ev.origin !== location.origin) return;
+
                 const d = ev.data;
                 if (!d || !d.cmd) return;
 
@@ -760,7 +784,8 @@
                 if (d.cmd === 'init') {
                     _curIndex = Number(d.startIndex) || 0;
                     mergeData(d.items || []);
-                    if (window.opener) window.opener.postMessage({ cmd: 'init_ack' }, '*');
+                    if (window.opener)
+                        window.opener.postMessage({ cmd: 'init_ack' }, location.origin);
                 } else if (d.cmd === 'append') {
                     mergeData(d.items || []);
                 } else if (d.cmd === 'playIndex') {
@@ -907,7 +932,7 @@
 
                 // 부모에게 데이터 요청 (Handshake)
                 if (window.opener) {
-                    window.opener.postMessage({ cmd: 'request_init' }, '*');
+                    window.opener.postMessage({ cmd: 'request_init' }, location.origin);
                 }
             });
 
