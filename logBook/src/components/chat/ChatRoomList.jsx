@@ -6,9 +6,9 @@ import 'swiper/css/effect-coverflow';
 import 'swiper/css/navigation';
 import 'swiper/css';
 
-const ChatRoomList = ({ onCreateRoom, onPasswordModal }) => {
+const ChatRoomList = ({ onCreateRoom, onEditRoom, onPasswordModal }) => {
     const { chatRoomList, currentChatRoom, switchChatRoom, deleteChatRoom, roomUsers } = useChat();
-    const { currentUser, isLogin } = useAuth();
+    const { currentUser, isLogin, effectiveRole } = useAuth();
 
     // 특정 채팅방의 실제 접속 유저수 가져오기 - 메모이제이션
     const getRoomUserCount = useCallback(
@@ -35,6 +35,11 @@ const ChatRoomList = ({ onCreateRoom, onPasswordModal }) => {
         },
         [switchChatRoom, onPasswordModal]
     );
+
+    // 기본 방은 관리자만, 나머지는 만든 사람만 수정 가능 (서버와 같은 조건)
+    const canEditRoom = (room) =>
+        isLogin &&
+        (room.isSystem ? effectiveRole === 'ADMIN' : room.loginId === currentUser?.loginId);
 
     // 채팅방 삭제 핸들러 - 메모이제이션
     const handleDeleteRoom = useCallback(
@@ -114,9 +119,10 @@ const ChatRoomList = ({ onCreateRoom, onPasswordModal }) => {
                                 currentChatRoom?.id === room.id ? 'active' : ''
                             } ${room.isSystem ? 'system-room' : 'user-room'}`}
                             onClick={(e) => {
-                                // 삭제 버튼이나 시스템 배지 클릭이 아닌 경우에만 채팅방 클릭 처리
+                                // 수정·삭제 버튼이나 시스템 배지 클릭이 아닌 경우에만 채팅방 클릭 처리
                                 if (
                                     !e.target.closest('.delete-room-btn') &&
+                                    !e.target.closest('.edit-room-btn') &&
                                     !e.target.closest('.system-badge')
                                 ) {
                                     handleRoomClick(room);
@@ -136,6 +142,17 @@ const ChatRoomList = ({ onCreateRoom, onPasswordModal }) => {
                             </div>
                             <div className='room-description'>{room.description}</div>
                             <div className='room-admin'>관리자: {room.admin}</div>
+
+                            {canEditRoom(room) && (
+                                <button
+                                    className='edit-room-btn'
+                                    onClick={() => onEditRoom(room)}
+                                    title='채팅방 수정'
+                                    aria-label={`${room.name} 수정`}
+                                >
+                                    ✏️
+                                </button>
+                            )}
 
                             {/* 🔑 시스템 채팅방이 아닌 경우에만 삭제 버튼 표시 */}
                             {isLogin && !room.isSystem && room.loginId === currentUser?.loginId && (

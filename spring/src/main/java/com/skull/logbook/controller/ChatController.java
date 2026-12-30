@@ -1,6 +1,7 @@
 package com.skull.logbook.controller;
 
 import com.skull.logbook.dto.CreateChatRoomRequestDto;
+import com.skull.logbook.dto.UpdateChatRoomRequestDto;
 import com.skull.logbook.entity.ChatRoom;
 import com.skull.logbook.entity.User;
 import com.skull.logbook.security.PrincipalDetails;
@@ -51,6 +52,15 @@ public class ChatController {
         User user = userService.getUserByLoginId(principal.getName());
         ChatRoom room = chatRoomService.createRoom(user.getLoginId(), dto);
         return ResponseEntity.status(HttpStatus.CREATED).body(toMap(room));
+    }
+
+    // 채팅방 수정 (이름 제외)
+    @PatchMapping("/chat-rooms/{id}")
+    public ResponseEntity<Map<String, Object>> updateChatRoom(
+            @PathVariable Long id,
+            @RequestBody UpdateChatRoomRequestDto dto,
+            @AuthenticationPrincipal PrincipalDetails principal) {
+        return ResponseEntity.ok(toMap(chatRoomService.updateRoom(id, principal.getUsername(), dto)));
     }
 
     // 채팅방 삭제

@@ -113,6 +113,17 @@ class FirebaseServiceTest {
         assertThat(client.get().uri("/v1/" + root + "/chatRoomAccess/{col}/members/7", collection)
                 .retrieve().toBodilessEntity().getStatusCode().is2xxSuccessful()).isTrue();
 
+        // 수정한 사람(7)만 남기고 입장 기록 삭제. 끝자리가 같은 17은 지워져야 함
+        service.addRoomMember(collection, 17L);
+        service.addRoomMember(collection, 8L);
+        service.removeOtherRoomMembers(collection, 7L);
+        Map<?, ?> members = client.get().uri("/v1/" + root + "/chatRoomAccess/{col}/members", collection)
+                .retrieve().body(Map.class);
+        assertThat((List<?>) members.get("documents")).hasSize(1);
+        assertThat(members.toString()).contains("/members/7,");
+        assertThat(client.get().uri("/v1/" + root + "/chatRoomAccess/{col}", collection)
+                .retrieve().toBodilessEntity().getStatusCode().is2xxSuccessful()).isTrue();
+
         // 한 번에 조회되는 개수보다 많은 메시지도 모두 지워지는지 확인
         List<Map<String, Object>> writes = new ArrayList<>();
         for (int i = 0; i < 350; i++) {

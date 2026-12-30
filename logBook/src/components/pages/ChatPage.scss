@@ -680,6 +680,7 @@ $box-shadow-focus: 0 0 0 3px rgba(156, 195, 133, 0.2);
                     border-color: $primary-blue-hover;
                     transform: translateY(-2px);
 
+                    .edit-room-btn,
                     .delete-room-btn {
                         opacity: 1;
                     }
@@ -691,6 +692,7 @@ $box-shadow-focus: 0 0 0 3px rgba(156, 195, 133, 0.2);
                     box-shadow: $box-shadow-primary;
                 }
 
+                .edit-room-btn,
                 .delete-room-btn {
                     position: absolute;
                     top: $spacing-sm;
@@ -713,6 +715,21 @@ $box-shadow-focus: 0 0 0 3px rgba(156, 195, 133, 0.2);
                     &:hover {
                         background: $danger-color;
                         transform: scale(1.1);
+                    }
+
+                    &:focus-visible {
+                        opacity: 1;
+                    }
+                }
+
+                // 삭제 버튼이나 기본방 배지와 겹치지 않게 오른쪽 아래에 배치
+                .edit-room-btn {
+                    top: auto;
+                    bottom: $spacing-sm;
+                    background: rgba($primary-blue, 0.8);
+
+                    &:hover {
+                        background: $primary-blue;
                     }
                 }
 
@@ -853,6 +870,21 @@ $box-shadow-focus: 0 0 0 3px rgba(156, 195, 133, 0.2);
                 width: auto;
                 margin-right: $spacing-xs;
             }
+
+            input:disabled {
+                opacity: 0.6;
+                cursor: not-allowed;
+            }
+
+            small {
+                color: $text-muted;
+            }
+        }
+
+        .form-error {
+            margin: 0;
+            color: $error-color;
+            font-size: $font-size-md;
         }
 
         .modal-buttons {

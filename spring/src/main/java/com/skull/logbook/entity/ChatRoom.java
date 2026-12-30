@@ -48,4 +48,11 @@ public class ChatRoom extends BaseUpdatedEntity {
     @Column
     private String password;
 
+    /** 이름은 Firestore 메시지 컬렉션을 정하므로 바꾸지 않는다. */
+    public void updateSettings(String description, Integer capacity, Boolean isPrivate, String password) {
+        this.description = description;
+        this.capacity = capacity;
+        this.isPrivate = isPrivate;
+        this.password = password;
+    }
 }

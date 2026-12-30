@@ -1,12 +1,15 @@
 package com.skull.logbook.service;
 
+import com.skull.logbook.constant.Role;
 import com.skull.logbook.dto.CreateChatRoomRequestDto;
+import com.skull.logbook.dto.UpdateChatRoomRequestDto;
 import com.skull.logbook.entity.ChatRoom;
 import com.skull.logbook.entity.User;
 import com.skull.logbook.repository.ChatRoomRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.List;
@@ -17,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -43,7 +47,10 @@ class ChatRoomServiceTest {
         when(repository.findAllByOrderByIdAsc()).thenReturn(List.of(general, vip));
         when(repository.findById(4L)).thenReturn(Optional.of(vip));
         when(repository.save(any(ChatRoom.class))).thenAnswer(call -> call.getArgument(0));
-        service = new ChatRoomService(repository, userService, mock(PasswordEncoder.class), firebaseService);
+        when(repository.saveAndFlush(any(ChatRoom.class))).thenAnswer(call -> call.getArgument(0));
+        PasswordEncoder encoder = mock(PasswordEncoder.class);
+        when(encoder.encode(anyString())).thenAnswer(call -> "$2" + call.getArgument(0));
+        service = new ChatRoomService(repository, userService, encoder, firebaseService);
     }
 
     @Test
@@ -127,6 +134,122 @@ class ChatRoomServiceTest {
 
         verify(repository).delete(own);
         verify(firebaseService).deleteRoomData("내 방", "chatroom_내_방_messages");
+    }
+
+    @Test
+    void ownerEditsDescriptionAndCapacityWithoutTouchingAccess() {
+        ChatRoom own = ownRoom(true, "$2old");
+        givenUser("owner", 7L, Role.USER);
+
+        service.updateRoom(5L, "owner", updateRequest("새 설명", 10, null, ""));
+
+        assertThat(own.getDescription()).isEqualTo("새 설명");
+        assertThat(own.getCapacity()).isEqualTo(10);
+        assertThat(own.getIsPrivate()).isTrue();
+        assertThat(own.getPassword()).isEqualTo("$2old");
+        verify(firebaseService, never()).saveRoomAccess(any());
+        verify(firebaseService, never()).removeOtherRoomMembers(anyString(), anyLong());
+    }
+
+    @Test
+    void changingPasswordRevokesEveryoneButEditor() {
+        ChatRoom own = ownRoom(true, "$2old");
+        givenUser("owner", 7L, Role.USER);
+
+        service.updateRoom(5L, "owner", updateRequest(null, null, true, "9876"));
+
+        assertThat(own.getPassword()).isEqualTo("$29876");
+        InOrder order = inOrder(firebaseService);
+        order.verify(firebaseService).addRoomMember("chatroom_내_방_messages", 7L);
+        order.verify(firebaseService).saveRoomAccess(any());
+        order.verify(firebaseService).removeOtherRoomMembers("chatroom_내_방_messages", 7L);
+    }
+
+    @Test
+    void makingRoomPrivateRequiresPassword() {
+        ChatRoom own = ownRoom(false, null);
+        givenUser("owner", 7L, Role.USER);
+
+        assertThatThrownBy(() -> service.updateRoom(5L, "owner", updateRequest(null, null, true, "")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.updateRoom(5L, "owner", updateRequest(null, null, true, "123")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(own.getIsPrivate()).isFalse();
+
+        service.updateRoom(5L, "owner", updateRequest(null, null, true, "1234"));
+        verify(firebaseService).saveRoomAccess(List.of(new FirebaseService.RoomAccess(
+                "chatroom_내_방_messages", "내 방", true, false)));
+        verify(firebaseService).removeOtherRoomMembers("chatroom_내_방_messages", 7L);
+    }
+
+    @Test
+    void makingRoomPublicClearsPasswordAndOpensAccess() {
+        ChatRoom own = ownRoom(true, "$2old");
+        givenUser("owner", 7L, Role.USER);
+
+        service.updateRoom(5L, "owner", updateRequest(null, null, false, "9876"));
+
+        assertThat(own.getIsPrivate()).isFalse();
+        assertThat(own.getPassword()).isNull();
+        verify(firebaseService).saveRoomAccess(List.of(new FirebaseService.RoomAccess(
+                "chatroom_내_방_messages", "내 방", false, false)));
+    }
+
+    @Test
+    void onlyOwnerEditsUserRoomAndOnlyAdminEditsSystemRoom() {
+        ownRoom(false, null);
+        givenUser("other", 8L, Role.ADMIN);
+        givenUser("owner", 7L, Role.USER);
+
+        assertThatThrownBy(() -> service.updateRoom(5L, "other", updateRequest("x", null, null, null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        // 시드 방의 loginId와 같아도 관리자가 아니면 수정 불가
+        assertThatThrownBy(() -> service.updateRoom(4L, "owner", updateRequest("x", null, null, null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(repository, never()).saveAndFlush(any());
+
+        service.updateRoom(4L, "other", updateRequest("관리자 수정", null, null, null));
+        assertThat(vip.getDescription()).isEqualTo("관리자 수정");
+    }
+
+    @Test
+    void rejectsPrivateGeneralRoomAndOutOfRangeValues() {
+        when(repository.findById(1L)).thenReturn(Optional.of(general));
+        givenUser("admin", 1L, Role.ADMIN);
+
+        for (UpdateChatRoomRequestDto dto : List.of(
+                updateRequest(null, null, true, "1234"),
+                updateRequest(null, 1, null, null),
+                updateRequest(null, 501, null, null),
+                updateRequest("가".repeat(101), null, null, null))) {
+            assertThatThrownBy(() -> service.updateRoom(1L, "admin", dto))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        verify(repository, never()).saveAndFlush(any());
+    }
+
+    private ChatRoom ownRoom(boolean isPrivate, String password) {
+        ChatRoom own = room(5L, "내 방", isPrivate, password, false);
+        when(repository.findById(5L)).thenReturn(Optional.of(own));
+        return own;
+    }
+
+    private void givenUser(String loginId, Long id, Role role) {
+        User user = mock(User.class);
+        when(user.getId()).thenReturn(id);
+        when(user.getLoginId()).thenReturn(loginId);
+        when(user.getRole()).thenReturn(role);
+        when(userService.getUserByLoginId(loginId)).thenReturn(user);
+    }
+
+    private static UpdateChatRoomRequestDto updateRequest(
+            String description, Integer capacity, Boolean isPrivate, String password) {
+        UpdateChatRoomRequestDto dto = new UpdateChatRoomRequestDto();
+        dto.setDescription(description);
+        dto.setCapacity(capacity);
+        dto.setIsPrivate(isPrivate);
+        dto.setPassword(password);
+        return dto;
     }
 
     private static CreateChatRoomRequestDto createRequest(String name, boolean isPrivate) {

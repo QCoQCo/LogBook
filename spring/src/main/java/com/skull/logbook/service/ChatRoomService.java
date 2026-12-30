@@ -1,6 +1,8 @@
 package com.skull.logbook.service;
 
+import com.skull.logbook.constant.Role;
 import com.skull.logbook.dto.CreateChatRoomRequestDto;
+import com.skull.logbook.dto.UpdateChatRoomRequestDto;
 import com.skull.logbook.entity.ChatRoom;
 import com.skull.logbook.entity.User;
 import com.skull.logbook.repository.ChatRoomRepository;
@@ -28,6 +30,12 @@ public class ChatRoomService {
     // 비공개방 비밀번호가 4자리이므로 대입 공격 방지
     private static final int MAX_PASSWORD_ATTEMPTS = 5;
     private static final long PASSWORD_LOCK_MILLIS = 5 * 60 * 1000L;
+
+    // 프론트 채팅방 모달의 입력 제한과 동일
+    private static final int PASSWORD_LENGTH = 4;
+    private static final int MIN_CAPACITY = 2;
+    private static final int MAX_CAPACITY = 500;
+    private static final int MAX_DESCRIPTION_LENGTH = 100;
 
     private final ChatRoomRepository chatRoomRepository;
     private final UserService userService;
@@ -97,6 +105,73 @@ public class ChatRoomService {
             }
         }
         return saved;
+    }
+
+    /**
+     * 채팅방 설명, 정원, 공개 여부, 비밀번호 수정. 일반 방은 만든 사람, 기본 방은 관리자만 가능.
+     * 비공개로 바꾸거나 비밀번호를 바꾸면 다른 사람의 입장 기록을 지워 새 비밀번호를 입력해야 들어올 수 있게 한다.
+     */
+    @Transactional
+    public ChatRoom updateRoom(Long roomId, String requesterLoginId, UpdateChatRoomRequestDto dto) {
+        ChatRoom room = chatRoomRepository.findById(roomId)
+                .orElseThrow(() -> new IllegalArgumentException("채팅방을 찾을 수 없습니다."));
+        User requester = userService.getUserByLoginId(requesterLoginId);
+        requireEditable(room, requester);
+
+        String description = dto.getDescription() != null ? dto.getDescription().trim() : room.getDescription();
+        if (dto.getDescription() != null && description.length() > MAX_DESCRIPTION_LENGTH) {
+            throw new IllegalArgumentException("설명은 " + MAX_DESCRIPTION_LENGTH + "자 이하로 입력해주세요.");
+        }
+        Integer capacity = dto.getCapacity() != null ? dto.getCapacity() : room.getCapacity();
+        if (dto.getCapacity() != null && (capacity < MIN_CAPACITY || capacity > MAX_CAPACITY)) {
+            throw new IllegalArgumentException("최대 인원은 " + MIN_CAPACITY + "~" + MAX_CAPACITY + "명이어야 합니다.");
+        }
+
+        boolean wasPrivate = Boolean.TRUE.equals(room.getIsPrivate());
+        boolean isPrivate = dto.getIsPrivate() != null ? dto.getIsPrivate() : wasPrivate;
+        if (isPrivate && GUEST_ROOM_NAME.equals(room.getName())) {
+            throw new IllegalArgumentException("일반 채팅방은 비공개로 바꿀 수 없습니다.");
+        }
+        boolean passwordChanged = isPrivate && dto.getPassword() != null && !dto.getPassword().isEmpty();
+        String password = null;
+        if (passwordChanged) {
+            if (dto.getPassword().length() != PASSWORD_LENGTH) {
+                throw new IllegalArgumentException("비밀번호는 " + PASSWORD_LENGTH + "자리로 입력해주세요.");
+            }
+            password = passwordEncoder.encode(dto.getPassword());
+        } else if (isPrivate) {
+            if (!wasPrivate) {
+                throw new IllegalArgumentException("비공개로 바꾸려면 비밀번호를 입력해주세요.");
+            }
+            password = room.getPassword();
+        }
+
+        room.updateSettings(description, capacity, isPrivate, password);
+        ChatRoom saved = chatRoomRepository.saveAndFlush(room);
+
+        // Firestore 반영이 실패하면 예외로 DB 변경도 롤백됨. 중간에 실패해도 방이 더 열리지 않는 순서로 처리한다.
+        if (firebaseService.isEnabled() && (isPrivate != wasPrivate || passwordChanged)) {
+            String collectionName = FirebaseService.collectionName(room.getName());
+            if (isPrivate) {
+                // 수정한 사람은 먼저 등록해 대화가 끊기지 않게 함
+                firebaseService.addRoomMember(collectionName, requester.getId());
+            }
+            firebaseService.saveRoomAccess(List.of(toRoomAccess(saved)));
+            if (isPrivate) {
+                firebaseService.removeOtherRoomMembers(collectionName, requester.getId());
+            }
+        }
+        return saved;
+    }
+
+    private void requireEditable(ChatRoom room, User requester) {
+        if (Boolean.TRUE.equals(room.getIsSystem())) {
+            if (requester.getRole() != Role.ADMIN) {
+                throw new IllegalArgumentException("기본 채팅방은 관리자만 수정할 수 있습니다.");
+            }
+        } else if (!requester.getLoginId().equals(room.getLoginId())) {
+            throw new IllegalArgumentException("본인이 생성한 채팅방만 수정할 수 있습니다.");
+        }
     }
 
     public void deleteRoom(Long roomId, String requesterLoginId) {

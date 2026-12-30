@@ -123,11 +123,19 @@ public class FirebaseService {
                 "userId", Map.of("integerValue", String.valueOf(userId))))));
     }
 
+    /** 지정한 사용자만 남기고 비공개 방 입장 기록을 삭제. 나머지는 비밀번호를 다시 입력해야 들어갈 수 있다. */
+    public void removeOtherRoomMembers(String collectionName, Long keepUserId) {
+        requireEnabled();
+        List<String> paths = listDocumentPaths(membersPath(collectionName));
+        paths.removeIf(path -> path.endsWith("/" + keepUserId));
+        deleteDocuments(paths);
+    }
+
     /** 채팅방의 메시지, 접속자, 접근 정보를 모두 삭제 */
     public void deleteRoomData(String roomName, String collectionName) {
         requireEnabled();
         // 접근 정보를 먼저 지워 삭제 도중 새 메시지가 들어오지 못하게 함
-        List<String> paths = new ArrayList<>(listDocumentPaths(accessPath(collectionName) + "/" + MEMBERS_COLLECTION));
+        List<String> paths = new ArrayList<>(listDocumentPaths(membersPath(collectionName)));
         paths.add(accessPath(collectionName));
         deleteDocuments(paths);
         deleteDocuments(listDocumentPaths(documentsRoot() + "/" + collectionName));
@@ -227,8 +235,12 @@ public class FirebaseService {
         return documentsRoot() + "/" + ACCESS_COLLECTION + "/" + collectionName;
     }
 
+    private String membersPath(String collectionName) {
+        return accessPath(collectionName) + "/" + MEMBERS_COLLECTION;
+    }
+
     private String memberPath(String collectionName, Long userId) {
-        return accessPath(collectionName) + "/" + MEMBERS_COLLECTION + "/" + userId;
+        return membersPath(collectionName) + "/" + userId;
     }
 
     private String documentsRoot() {

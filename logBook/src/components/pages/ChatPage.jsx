@@ -127,6 +127,9 @@ const ChatPage = () => {
         showPassword: false,
     });
 
+    // 수정 중인 채팅방 (null이면 모달 닫힘)
+    const [editingRoom, setEditingRoom] = useState(null);
+
     // 새 채팅방 데이터 상태
     const [newRoomData, setNewRoomData] = useState({
         name: '',
@@ -514,6 +517,7 @@ const ChatPage = () => {
                     <div className='chat-list-area'>
                         <Chat.ChatRoomList
                             onCreateRoom={createRoomHandlers.open}
+                            onEditRoom={setEditingRoom}
                             onPasswordModal={passwordModalHandlers.open}
                         />
                     </div>
@@ -544,6 +548,11 @@ const ChatPage = () => {
                 setNewRoomData={setNewRoomData}
                 onCreateRoom={createRoomHandlers.create}
             />
+
+            {/* 채팅방 수정 모달 */}
+            {editingRoom && (
+                <Chat.EditChatRoomModal room={editingRoom} onClose={() => setEditingRoom(null)} />
+            )}
 
             {/* 비밀번호 입력 모달 */}
             <Chat.PasswordModal

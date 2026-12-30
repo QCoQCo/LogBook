@@ -7,6 +7,7 @@ import {
     deleteMessageFromRoom,
     fetchChatRoomList,
     createChatRoomViaApi,
+    updateChatRoomViaApi,
     deleteChatRoomViaApi,
     joinChatRoom,
     leaveChatRoom,
@@ -151,6 +152,20 @@ export const ChatProvider = ({ children }) => {
         [currentChatRoom]
     );
 
+    // 방 설정이 바뀌어 권한을 잃으면 일반 채팅방으로 이동 (머물면 새 비밀번호로 다시 입장할 수 없음)
+    const leaveRevokedRoom = useCallback(async (roomName) => {
+        try {
+            const roomList = await fetchChatRoomList();
+            const defaultRoom = roomList.find((room) => room.name === '일반 채팅방');
+            if (!defaultRoom || roomName === defaultRoom.name) return;
+            setChatRoomList(roomList);
+            setCurrentChatRoom((prev) => (prev?.name === roomName ? defaultRoom : prev));
+            alert(`"${roomName}" 채팅방의 설정이 바뀌어 일반 채팅방으로 이동합니다.`);
+        } catch (error) {
+            console.error('채팅방 이동 오류:', error);
+        }
+    }, []);
+
     // 현재 채팅방의 실시간 메시지 구독 (의존성 제거하여 무한 루프 방지)
     const subscribeToCurrentRoomMessages = useCallback((roomName) => {
         if (!roomName) return null;
@@ -165,6 +180,8 @@ export const ChatProvider = ({ children }) => {
                     // 권한 오류인 경우 빈 배열로 설정 (collection이 아직 없는 경우)
                     if (error.code === 'permission-denied') {
                         setMessages([]);
+                        // Firebase 로그인 전에 거부된 경우는 로그인 후 다시 구독하므로 제외
+                        if (auth.currentUser) leaveRevokedRoom(roomName);
                         return;
                     }
                     setError('메시지 로딩에 실패했습니다.');
@@ -224,6 +241,23 @@ export const ChatProvider = ({ children }) => {
             return created;
         } catch (err) {
             throw new Error(err.response?.data?.message || '채팅방 생성에 실패했습니다.');
+        }
+    }, []);
+
+    // 채팅방 수정 (이름 제외)
+    const updateChatRoom = useCallback(async (roomId, roomData) => {
+        try {
+            const updated = await handleAsyncOperation(
+                () => updateChatRoomViaApi(roomId, roomData),
+                setLoading,
+                setError,
+                '채팅방 수정에 실패했습니다.'
+            );
+            setChatRoomList((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+            setCurrentChatRoom((prev) => (prev?.id === updated.id ? updated : prev));
+            return updated;
+        } catch (err) {
+            throw new Error(err.response?.data?.message || '채팅방 수정에 실패했습니다.');
         }
     }, []);
 
@@ -354,6 +388,12 @@ export const ChatProvider = ({ children }) => {
                 setChatRoomList(roomList);
                 if (currentChatRoom && !roomList.some((r) => r.id === currentChatRoom.id)) {
                     setCurrentChatRoom(roomList.length > 0 ? roomList[0] : null);
+                } else {
+                    // 방 설정이 바뀌었으면 새 정보로 다시 구독해 권한을 확인
+                    setCurrentChatRoom((prev) => {
+                        const latest = roomList.find((r) => r.id === prev?.id);
+                        return latest && latest.updatedAt !== prev.updatedAt ? latest : prev;
+                    });
                 }
             } catch (e) {
                 console.warn('채팅방 목록 갱신 오류:', e);
@@ -447,6 +487,7 @@ export const ChatProvider = ({ children }) => {
             switchChatRoom,
             loadChatRoomList,
             createChatRoom,
+            updateChatRoom,
             deleteChatRoom,
         }),
         [
@@ -455,6 +496,7 @@ export const ChatProvider = ({ children }) => {
             switchChatRoom,
             loadChatRoomList,
             createChatRoom,
+            updateChatRoom,
             deleteChatRoom,
         ]
     );

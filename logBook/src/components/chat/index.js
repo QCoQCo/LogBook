@@ -4,6 +4,7 @@ import UserPlaylist from './UserPlayList';
 import UserInfoModal from './UserInfoModal';
 import ChatRoomUsersModal from './ChatRoomUsersModal';
 import CreateChatRoomModal from './CreateChatRoomModal';
+import EditChatRoomModal from './EditChatRoomModal';
 import PasswordModal from './PasswordModal';
 
 export {
@@ -13,5 +14,6 @@ export {
     UserInfoModal,
     ChatRoomUsersModal,
     CreateChatRoomModal,
+    EditChatRoomModal,
     PasswordModal,
 };

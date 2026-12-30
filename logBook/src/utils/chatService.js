@@ -185,6 +185,22 @@ export const createChatRoomViaApi = async (roomData) => {
 };
 
 /**
+ * 채팅방 수정 (MySQL API). 이름은 바꿀 수 없음. 일반 방은 생성자, 기본 방은 관리자만 가능.
+ * @param {number} roomId - 수정할 채팅방 ID
+ * @param {Object} roomData - { description, capacity, isPrivate, password }. password가 비어 있으면 기존 비밀번호 유지
+ * @returns {Promise<Object>} - 수정된 채팅방
+ */
+export const updateChatRoomViaApi = async (roomId, roomData) => {
+    const { data } = await apiClient.patch(`/chat/chat-rooms/${roomId}`, {
+        description: roomData.description,
+        capacity: roomData.capacity,
+        isPrivate: roomData.isPrivate,
+        password: roomData.isPrivate && roomData.password ? roomData.password : undefined,
+    });
+    return data;
+};
+
+/**
  * 채팅방 삭제 (MySQL API). 생성자만 가능.
  * @param {number} roomId - 삭제할 채팅방 ID
  */
