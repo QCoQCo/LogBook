@@ -97,7 +97,7 @@ PJ02/
 │       ├── context/              # React Context 9종 (Auth, Post, Blog, Chat 등)
 │       ├── routes/               # 중첩 라우트 (PostRoutes)
 │       ├── firebase/             # Firebase 초기화 (Firestore)
-│       └── utils/                # apiClient, auth, chatService, WebSocket 등
+│       └── utils/                # apiClient, authStorage, chatService, WebSocket 등
 ├── spring/                       # Spring Boot 백엔드
 │   ├── Dockerfile / build.gradle
 │   └── src/main/
@@ -225,14 +225,14 @@ PJ02/
 | Spring WebFlux       | (BOM)  | Gemini API 호출용 WebClient |
 | Spring Mail          | (BOM)  | SMTP 이메일 발송            |
 | JJWT                 | 0.11.5 | JWT 발급·검증               |
-| JSch                 | 0.1.55 | SFTP 파일 전송              |
+| JSch                 | 2.28.10 | SFTP 파일 전송              |
 | Jsoup                | 1.17.2 | 링크 OG 메타데이터 파싱     |
 | dotenv-java          | 3.0.2  | `.env` 로드                 |
 
 #### 인프라 / 기타
 
 - **Docker + docker-compose**: 백엔드·프론트엔드 컨테이너 구성 (GHCR 이미지)
-- **GitHub Actions**: `main` 푸시 시 이미지 빌드·푸시 자동화 (`.github/workflows/deploy.yml`)
+- **GitHub Actions**: PR과 `main` 푸시에서 테스트·lint·빌드 검증, `main` 푸시 시 이미지 빌드·푸시와 배포 자동화 (`.github/workflows/deploy.yml`)
 - **Nginx**: 프론트엔드 정적 서빙 및 `/api` 리버스 프록시
 - **SMTP**: 이메일 발송 / **YouTube Data API**: 음악 검색 / **Google Maps API**: 지도 컴포넌트
 
@@ -311,8 +311,8 @@ LogBook
 | `/api/auth/login`           | POST   | `{ loginId, password }`                              | `{ token, user }` + Set-Cookie |
 | `/api/auth/logout`          | POST   | Cookie: `refreshToken`                               | `{ message }`                  |
 | `/api/auth/refresh`         | POST   | Cookie: `refreshToken`                               | `{ token }`                    |
-| `/api/auth/change-password` | POST   | `{ userId, oldPassword, newPassword }`               | `{ message }`                  |
-| `/api/auth/find-id`         | POST   | `{ email }`                                          | `{ loginId }`                  |
+| `/api/auth/change-password` | POST   | `{ oldPassword, newPassword }` (인증)               | `{ message }`                  |
+| `/api/auth/find-id`         | POST   | `{ email }`                                          | `{ message }`                  |
 | `/api/auth/reset-password`  | POST   | `{ verificationToken, email, loginId, newPassword }` | `{ message }`                  |
 
 #### 포스트 (`/api/posts`)
@@ -333,6 +333,7 @@ LogBook
 
 | URL 경로                     | Method | 파라미터                               | 반환 형식                    |
 | ---------------------------- | ------ | -------------------------------------- | ---------------------------- |
+| `/api/users`                 | GET    | `ids, loginIds` (최대 100명)           | `List<UserResponseDto>`      |
 | `/api/users/{loginId}`       | GET    | —                                      | `UserResponseDto`            |
 | `/api/users/{userId}`        | PUT    | `file, introduction, nickName, layout` | `{ profilePhoto, nickName }` |
 | `/api/users/{userId}/follow` | POST   | 인증                                   | `{ following }`              |
@@ -355,12 +356,16 @@ LogBook
 | --------------------------------- | ------ | ------------------------ | ------------------------------- |
 | `/api/chat/chat-rooms`            | GET    | 채팅방 목록              | `{ chatRooms }`                 |
 | `/api/chat/chat-rooms`            | POST   | 채팅방 생성 (인증)       | `ChatRoomDto`                   |
-| `/api/chat/chat-rooms/{id}`       | DELETE | 채팅방 삭제 (인증)       | `{ message }`                   |
+| `/api/chat/chat-rooms/{id}`       | PATCH  | 채팅방 수정 (방장)       | `ChatRoomDto`                   |
+| `/api/chat/chat-rooms/{id}`       | DELETE | 채팅방 삭제 (방장)       | `{ message }`                   |
+| `/api/chat/chat-rooms/{id}/validate-password` | POST | 비공개방 비밀번호 확인 | `{ valid }`            |
+| `/api/chat/firebase-token`        | POST   | Firestore 로그인용 토큰 (인증) | `{ token }`               |
+| `/api/admin/**`                   | —      | 회원·글·신고·채팅방·공통코드·통계 관리 (ADMIN) | —         |
 | `/api/notifications`              | GET    | 내 알림 목록 (인증)      | `Page<NotificationResponseDto>` |
 | `/api/notifications/unread-count` | GET    | 읽지 않은 알림 수        | `Long`                          |
 | `/api/notifications/{id}/read`    | PATCH  | 단건 읽음 처리           | `204`                           |
 | `/api/notifications/read-all`     | PATCH  | 전체 읽음 처리           | `204`                           |
-| `/api/search`                     | GET    | `q` 파라미터 스마트 검색 | `SmartSearchResponseDto`        |
+| `/api/search/hybrid`              | GET    | `query` 스마트 검색      | `SearchResponseDto`             |
 | `/api/img/blogItems/{userId}`     | POST   | SFTP 이미지 업로드       | `{ url }`                       |
 
 ---
@@ -377,13 +382,12 @@ user ──1:N── post
 user ──1:N── comment
 user ──1:N── playlist
 user ──M:N── post_like
-user ──M:N── user_follow
+user ──M:N── userFollow
 post ──1:N── comment
-post ──1:N── post_tag
-post ──1:N── search_metadata
-playlist ──1:N── playlist_item
+post ──1:N── postTag
+playlist ──1:N── playlistItem
 user ──1:N── notification
-user ──1:N── auth_session (Refresh Token)
+user ──1:N── authSessions (Refresh Token)
 ```
 
 #### `user` 테이블
@@ -391,54 +395,55 @@ user ──1:N── auth_session (Refresh Token)
 | 물리명        | 논리명                                 | 타입         | PK/FK/기타         |
 | ------------- | -------------------------------------- | ------------ | ------------------ |
 | id            | 사용자 PK                              | BIGINT       | PK, AUTO_INCREMENT |
-| login_id      | 로그인 아이디                          | VARCHAR(255) | UNIQUE, NOT NULL   |
+| loginId       | 로그인 아이디                          | VARCHAR(255) | UNIQUE, NOT NULL   |
 | password      | 비밀번호(BCrypt)                       | VARCHAR(255) | NULL 허용(소셜)    |
-| nick_name     | 닉네임                                 | VARCHAR(255) | NOT NULL           |
-| user_email    | 이메일                                 | VARCHAR(255) | NOT NULL           |
-| profile_photo | 프로필 사진 URL                        | VARCHAR(255) | —                  |
+| nickName      | 닉네임                                 | VARCHAR(255) | NOT NULL           |
+| userEmail     | 이메일                                 | VARCHAR(255) | NOT NULL           |
+| profilePhoto  | 프로필 사진 URL                        | VARCHAR(255) | —                  |
 | introduction  | 자기소개                               | TEXT         | —                  |
 | role          | 권한 (USER/ADMIN)                      | VARCHAR(30)  | NOT NULL           |
 | provider      | 인증 제공자 (LOCAL/GOOGLE/KAKAO/NAVER) | VARCHAR(30)  | NOT NULL           |
-| provider_id   | 소셜 고유 ID                           | VARCHAR(255) | —                  |
-| deleted_at    | 소프트 삭제 시각                       | DATETIME     | —                  |
-| created_at    | 생성 시각                              | DATETIME     | NOT NULL           |
+| providerId    | 소셜 고유 ID                           | VARCHAR(255) | —                  |
+| deletedAt     | 소프트 삭제 시각                       | DATETIME     | —                  |
+| suspendedUntil | 신고 처리로 정지된 기한 | DATETIME | — |
+| createdAt     | 생성 시각                              | DATETIME     | NOT NULL           |
 
 #### `post` 테이블
 
 | 물리명     | 논리명               | 타입         | PK/FK/기타         |
 | ---------- | -------------------- | ------------ | ------------------ |
 | id         | 포스트 PK            | BIGINT       | PK, AUTO_INCREMENT |
-| user_id    | 작성자 ID            | BIGINT       | NOT NULL           |
+| userId     | 작성자 ID            | BIGINT       | NOT NULL           |
 | title      | 제목                 | VARCHAR(255) | NOT NULL           |
 | content    | 본문(마크다운 텍스트) | TEXT         | —                  |
-| is_active  | 활성 여부            | TINYINT(1)   | DEFAULT 1          |
-| deleted_at | 소프트 삭제 시각     | DATETIME     | —                  |
-| created_at | 생성 시각            | DATETIME     | NOT NULL           |
-| updated_at | 수정 시각            | DATETIME     | —                  |
+| isActive   | 활성 여부            | TINYINT(1)   | DEFAULT 1          |
+| deletedAt  | 소프트 삭제 시각     | DATETIME     | —                  |
+| createdAt  | 생성 시각            | DATETIME     | NOT NULL           |
+| updatedAt  | 수정 시각            | DATETIME     | —                  |
 
 #### `comment` 테이블
 
 | 물리명     | 논리명               | 타입         | PK/FK/기타         |
 | ---------- | -------------------- | ------------ | ------------------ |
 | id         | 댓글 PK              | BIGINT       | PK, AUTO_INCREMENT |
-| comment_id | 부모 댓글 ID(대댓글) | BIGINT       | —                  |
+| commentId  | 부모 댓글 ID(대댓글) | BIGINT       | —                  |
 | content    | 내용                 | VARCHAR(500) | NOT NULL           |
-| post_id    | 포스트 FK            | BIGINT       | FK → post.id       |
-| user_id    | 작성자 FK            | BIGINT       | FK → user.id       |
-| deleted_at | 소프트 삭제 시각     | DATETIME     | —                  |
+| postId     | 포스트 FK            | BIGINT       | FK → post.id       |
+| userId     | 작성자 FK            | BIGINT       | FK → user.id       |
+| deletedAt  | 소프트 삭제 시각     | DATETIME     | —                  |
 
-#### `playlist` / `playlist_item` 테이블
+#### `playlist` / `playlistItem` 테이블
 
 | 물리명  | 논리명          | 타입         | PK/FK/기타         |
 | ------- | --------------- | ------------ | ------------------ |
 | id      | 플레이리스트 PK | BIGINT       | PK, AUTO_INCREMENT |
-| user_id | 소유자 ID       | BIGINT       | NOT NULL           |
+| userId  | 소유자 ID       | BIGINT       | NOT NULL           |
 | title   | 제목            | VARCHAR(255) | NOT NULL           |
 
 | 물리명    | 논리명          | 타입         | PK/FK/기타         |
 | --------- | --------------- | ------------ | ------------------ |
 | id        | 아이템 PK       | BIGINT       | PK, AUTO_INCREMENT |
-| play_id   | 플레이리스트 FK | BIGINT       | FK → playlist.id   |
+| playId    | 플레이리스트 FK | BIGINT       | FK → playlist.id   |
 | title     | 곡명            | VARCHAR(255) | NOT NULL           |
 | link      | YouTube 링크    | VARCHAR(255) | NOT NULL           |
 | thumbnail | 썸네일 URL      | VARCHAR(255) | —                  |
@@ -455,16 +460,18 @@ user ──1:N── auth_session (Refresh Token)
 | message    | 알림 메시지         | VARCHAR(500) | NOT NULL           |
 | related_id | 관련 ID (postId 등) | BIGINT       | —                  |
 | read_at    | 읽음 처리 시각      | DATETIME     | —                  |
-| created_at | 생성 시각           | DATETIME     | NOT NULL           |
+| createdAt  | 생성 시각           | DATETIME     | NOT NULL           |
 
-#### `auth_session` 테이블 (Refresh Token)
+#### `authSessions` 테이블 (Refresh Token)
 
 | 물리명        | 논리명             | 타입         | PK/FK/기타         |
 | ------------- | ------------------ | ------------ | ------------------ |
 | id            | 세션 PK            | BIGINT       | PK, AUTO_INCREMENT |
-| user_id       | 사용자 FK          | BIGINT       | FK → user.id       |
-| session_token | UUID Refresh Token | VARCHAR(255) | UNIQUE             |
-| expires_at    | 만료 시각          | DATETIME     | NOT NULL           |
+| userId        | 사용자 FK          | BIGINT       | FK → user.id       |
+| refreshTokenHash | Refresh Token 해시 | VARCHAR(255) | NOT NULL |
+| idleExpiredAt | 미사용 만료 시각 | DATETIME | NOT NULL |
+| absoluteExpiresAt | 최종 만료 시각 | DATETIME | NOT NULL |
+| revokedAt | 폐기 시각 | DATETIME | — |
 
 ---
 
@@ -478,14 +485,14 @@ user ──1:N── auth_session (Refresh Token)
 사용자           Frontend          Spring Boot         Gemini API        MySQL
   │                 │                  │                    │               │
   │─ 검색어 입력 ─▶│                  │                    │               │
-  │                 │─ GET /api/search?q= ─▶│              │               │
+  │                 │─ GET /search/hybrid?query= ▶│         │               │
   │                 │                  │─ 1. 검색어 정규화  │               │
   │                 │                  │─ 2. Gemini 의도분석 ────────────▶│
   │                 │                  │◀─ 검색의도·관련태그 반환 ──────────│
   │                 │                  │─ 3. CommonCode 태그 필터링 ──────▶│
   │                 │                  │─ 4. 태그 기반 Post 검색 ─────────▶│
   │                 │                  │─ 5. DSW 유사도 점수화·랭킹         │
-  │                 │◀─ SmartSearchResponseDto ─│          │               │
+  │                 │◀─ SearchResponseDto ──────│          │               │
   │◀─ 결과 렌더링 ─│                  │                    │               │
 ```
 
@@ -544,7 +551,7 @@ user ──1:N── auth_session (Refresh Token)
 ```bash
 git clone https://github.com/QCoQCo/LogBook.git
 cd LogBook
-cd logBook && npm install
+cd logBook && npm install --legacy-peer-deps
 ```
 
 **2. 환경 변수 설정**
@@ -572,7 +579,7 @@ cd spring
 
 #### 사전 준비
 
-- **Java 21** 이상 / **Gradle 8.x**
+- **Java 21** 이상 (Gradle은 저장소의 `gradlew`를 사용하므로 설치 불필요)
 - **MySQL 8** (또는 Aiven Cloud 계정)
 - 프로젝트 루트 `.env` 파일 설정
 
@@ -593,12 +600,13 @@ sftp.username=YOUR_SFTP_USER
 sftp.password=YOUR_SFTP_PASSWORD
 sftp.uploadPath=images
 
+# JWT 서명 키 (필수, 없으면 서버가 시작되지 않음) 생성: openssl rand -base64 48
+JWT_SECRET=YOUR_BASE64_SECRET
+
 # Gemini AI
 LLM_GOOGLE_API_KEY=YOUR_GEMINI_API_KEY
 
 # SMTP
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
 SMTP_USERNAME=YOUR_GMAIL
 SMTP_PASSWORD=YOUR_APP_PASSWORD
 
@@ -610,18 +618,44 @@ KAKAO_CLIENT_SECRET=YOUR_KAKAO_CLIENT_SECRET
 NAVER_CLIENT_ID=YOUR_NAVER_CLIENT_ID
 NAVER_CLIENT_SECRET=YOUR_NAVER_CLIENT_SECRET
 
-# YouTube / Firebase
+# YouTube (재생목록 가져오기) / 키가 없으면 yt-dlp 사용
 YOUTUBE_API_KEY=YOUR_YOUTUBE_API_KEY
+YT_DLP_PATH=yt-dlp
+
+# Firebase (프론트)
 VITE_FIREBASE_API_KEY=YOUR_FIREBASE_API_KEY
+VITE_FIREBASE_AUTH_DOMAIN=YOUR_PROJECT.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=YOUR_PROJECT_ID
+VITE_FIREBASE_STORAGE_BUCKET=YOUR_BUCKET
+VITE_FIREBASE_MESSAGING_SENDER_ID=YOUR_SENDER_ID
+VITE_FIREBASE_APP_ID=YOUR_APP_ID
+VITE_FIREBASE_APP_MEASUREMENT_ID=YOUR_MEASUREMENT_ID
+VITE_GOOGLE_MAPS_API_KEY=YOUR_GOOGLE_MAPS_API_KEY
+
+# Firebase 서비스 계정 JSON을 Base64로 인코딩한 값 (백엔드, 채팅 로그인 토큰 발급용)
+FIREBASE_SERVICE_ACCOUNT_BASE64=YOUR_BASE64_SERVICE_ACCOUNT_JSON
 ```
+
+#### Firebase 설정
+
+채팅은 백엔드가 발급한 Custom Token으로 Firestore에 로그인해야 동작합니다.
+
+1. Firebase 콘솔에서 Firestore와 Authentication을 켭니다.
+2. 프로젝트 설정 > 서비스 계정에서 비공개 키(JSON)를 받아 한 줄 Base64로 바꾼 뒤 `FIREBASE_SERVICE_ACCOUNT_BASE64`에 넣습니다. 이 키는 Firestore 전체 권한을 가지므로 저장소에 올리지 마세요.
+
+   ```bash
+   base64 < service-account.json | tr -d '\n'
+   ```
+
+3. 저장소의 `firestore.rules`를 Firestore 규칙에 게시합니다. 규칙이 바뀐 버전을 배포할 때는 규칙을 먼저 게시합니다.
 
 #### 빌드 및 실행
 
 ```bash
 cd spring
 
-# 빌드 (테스트 제외)
-./gradlew build -x test
+# 빌드와 단위 테스트 (DB가 필요한 테스트는 CI에서만 실행)
+./gradlew build
 
 # 서버 실행 (포트 8080, context-path /api)
 ./gradlew bootRun
@@ -666,10 +700,17 @@ cd logBook && npm run dev
 | **Firebase** | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID` 등 | Firebase 콘솔에서 발급  |
 | **DB**       | `db.host`, `db.port`, `db.name`, `db.username`, `db.password`                       | MySQL 연결 정보         |
 | **OAuth**    | `GOOGLE_CLIENT_ID`, `KAKAO_CLIENT_ID`, `NAVER_CLIENT_ID` 및 각 `_SECRET`            | 각 개발자 콘솔에서 발급 |
-| **SMTP**     | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`                          | 이메일 발송용           |
+| **SMTP**     | `SMTP_USERNAME`, `SMTP_PASSWORD`                                                    | 이메일 발송용 Gmail 계정과 앱 비밀번호 |
 | **API**      | `VITE_GOOGLE_MAPS_API_KEY`, `YOUTUBE_API_KEY`                                       | 지도·YouTube 연동       |
+| **JWT**      | `JWT_SECRET`                                                                        | 필수. Base64 32바이트 이상 |
+| **Firebase 서버** | `FIREBASE_SERVICE_ACCOUNT_BASE64`                                              | 채팅 로그인 토큰 발급 |
+| **운영 선택** | `ALLOWED_ORIGINS`, `COOKIE_SECURE`, `SFTP_HOST_KEY`, `ROLE_TOGGLE_USER_IDS`        | 아래 설명 참고 |
 
-`.env.example`이 있다면 복사한 뒤 값을 채워 사용하세요.
+- `ALLOWED_ORIGINS`: 운영에서 API와 WebSocket을 호출할 수 있는 프론트 주소(쉼표 구분). 접속 주소가 바뀌면 함께 바꿔야 합니다.
+- `COOKIE_SECURE`: HTTPS로만 접속한다면 `true`로 둡니다.
+- `SFTP_HOST_KEY`: `ssh-keyscan -t ed25519 -p <포트> <호스트>` 출력 한 줄. 넣으면 SFTP 서버의 신원을 확인합니다.
+- `ROLE_TOGGLE_USER_IDS`: 헤더의 USER/ADMIN 전환 버튼을 쓸 수 있는 사용자 id(쉼표 구분).
+- 운영 서버의 `.env`는 Docker가 읽으므로 `DB_HOST`, `SFTP_UPLOADPATH`처럼 대문자 이름을 씁니다. 로컬에서는 `db.host` 형식도 됩니다.
 
 ---
 
@@ -796,7 +837,7 @@ PJ02/
 │       ├── context/              # React Context 9種 (Auth, Post, Blog, Chat等)
 │       ├── routes/               # ネストルート (PostRoutes)
 │       ├── firebase/             # Firebase初期化 (Firestore)
-│       └── utils/                # apiClient, auth, chatService, WebSocket等
+│       └── utils/                # apiClient, authStorage, chatService, WebSocket等
 ├── spring/                       # Spring Boot バックエンド
 │   ├── Dockerfile / build.gradle
 │   └── src/main/
@@ -924,14 +965,14 @@ PJ02/
 | Spring WebFlux       | (BOM)      | Gemini API呼び出し用WebClient  |
 | Spring Mail          | (BOM)      | SMTPメール送信                 |
 | JJWT                 | 0.11.5     | JWTの発行・検証                |
-| JSch                 | 0.1.55     | SFTPファイル転送               |
+| JSch                 | 2.28.10    | SFTPファイル転送               |
 | Jsoup                | 1.17.2     | リンクOGメタデータのパース     |
 | dotenv-java          | 3.0.2      | `.env` の読み込み              |
 
 #### インフラ / その他
 
 - **Docker + docker-compose**: バックエンド・フロントエンドのコンテナ構成（GHCRイメージ）
-- **GitHub Actions**: `main` へのpushでイメージのビルド・プッシュを自動化（`.github/workflows/deploy.yml`）
+- **GitHub Actions**: PRと `main` へのpushでテスト・lint・ビルドを検証し、`main` へのpushでイメージのビルド・プッシュとデプロイを自動化（`.github/workflows/deploy.yml`）
 - **Nginx**: フロントエンドの静的配信と `/api` のリバースプロキシ
 - **SMTP**: メール送信 / **YouTube Data API**: 音楽検索 / **Google Maps API**: 地図コンポーネント
 
@@ -1010,8 +1051,8 @@ LogBook
 | `/api/auth/login`           | POST   | `{ loginId, password }`                              | `{ token, user }` + Set-Cookie |
 | `/api/auth/logout`          | POST   | Cookie: `refreshToken`                               | `{ message }`                  |
 | `/api/auth/refresh`         | POST   | Cookie: `refreshToken`                               | `{ token }`                    |
-| `/api/auth/change-password` | POST   | `{ userId, oldPassword, newPassword }`               | `{ message }`                  |
-| `/api/auth/find-id`         | POST   | `{ email }`                                          | `{ loginId }`                  |
+| `/api/auth/change-password` | POST   | `{ oldPassword, newPassword }` (認証)               | `{ message }`                  |
+| `/api/auth/find-id`         | POST   | `{ email }`                                          | `{ message }`                  |
 | `/api/auth/reset-password`  | POST   | `{ verificationToken, email, loginId, newPassword }` | `{ message }`                  |
 
 #### 投稿 (`/api/posts`)
@@ -1032,6 +1073,7 @@ LogBook
 
 | URLパス                      | Method | パラメータ                             | 戻り値                       |
 | ---------------------------- | ------ | -------------------------------------- | ---------------------------- |
+| `/api/users`                 | GET    | `ids, loginIds` (最大100件)           | `List<UserResponseDto>`      |
 | `/api/users/{loginId}`       | GET    | —                                      | `UserResponseDto`            |
 | `/api/users/{userId}`        | PUT    | `file, introduction, nickName, layout` | `{ profilePhoto, nickName }` |
 | `/api/users/{userId}/follow` | POST   | 認証                                   | `{ following }`              |
@@ -1054,12 +1096,16 @@ LogBook
 | --------------------------------- | ------ | -------------------------- | ------------------------------- |
 | `/api/chat/chat-rooms`            | GET    | チャットルーム一覧         | `{ chatRooms }`                 |
 | `/api/chat/chat-rooms`            | POST   | チャットルーム作成（認証） | `ChatRoomDto`                   |
-| `/api/chat/chat-rooms/{id}`       | DELETE | チャットルーム削除（認証） | `{ message }`                   |
+| `/api/chat/chat-rooms/{id}`       | PATCH  | チャットルーム編集（作成者） | `ChatRoomDto`                 |
+| `/api/chat/chat-rooms/{id}`       | DELETE | チャットルーム削除（作成者） | `{ message }`                 |
+| `/api/chat/chat-rooms/{id}/validate-password` | POST | 非公開ルームのパスワード確認 | `{ valid }`      |
+| `/api/chat/firebase-token`        | POST   | Firestoreログイン用トークン（認証） | `{ token }`            |
+| `/api/admin/**`                   | —      | 会員・投稿・通報・チャットルーム・共通コード・統計の管理（ADMIN） | — |
 | `/api/notifications`              | GET    | 通知一覧（認証）           | `Page<NotificationResponseDto>` |
 | `/api/notifications/unread-count` | GET    | 未読通知数                 | `Long`                          |
 | `/api/notifications/{id}/read`    | PATCH  | 単件既読処理               | `204`                           |
 | `/api/notifications/read-all`     | PATCH  | 全件既読処理               | `204`                           |
-| `/api/search`                     | GET    | `q`パラメータスマート検索  | `SmartSearchResponseDto`        |
+| `/api/search/hybrid`              | GET    | `query` スマート検索       | `SearchResponseDto`             |
 | `/api/img/blogItems/{userId}`     | POST   | SFTP画像アップロード       | `{ url }`                       |
 
 </details>
@@ -1078,13 +1124,12 @@ user ──1:N── post
 user ──1:N── comment
 user ──1:N── playlist
 user ──M:N── post_like
-user ──M:N── user_follow
+user ──M:N── userFollow
 post ──1:N── comment
-post ──1:N── post_tag
-post ──1:N── search_metadata
-playlist ──1:N── playlist_item
+post ──1:N── postTag
+playlist ──1:N── playlistItem
 user ──1:N── notification
-user ──1:N── auth_session (Refresh Token)
+user ──1:N── authSessions (Refresh Token)
 ```
 
 #### `user` テーブル
@@ -1092,54 +1137,55 @@ user ──1:N── auth_session (Refresh Token)
 | 物理名        | 論理名                                     | 型           | PK/FK/その他         |
 | ------------- | ------------------------------------------ | ------------ | -------------------- |
 | id            | ユーザーPK                                 | BIGINT       | PK, AUTO_INCREMENT   |
-| login_id      | ログインID                                 | VARCHAR(255) | UNIQUE, NOT NULL     |
+| loginId       | ログインID                                 | VARCHAR(255) | UNIQUE, NOT NULL     |
 | password      | パスワード（BCrypt）                       | VARCHAR(255) | NULL可（ソーシャル） |
-| nick_name     | ニックネーム                               | VARCHAR(255) | NOT NULL             |
-| user_email    | メール                                     | VARCHAR(255) | NOT NULL             |
-| profile_photo | プロフィール写真URL                        | VARCHAR(255) | —                    |
+| nickName      | ニックネーム                               | VARCHAR(255) | NOT NULL             |
+| userEmail     | メール                                     | VARCHAR(255) | NOT NULL             |
+| profilePhoto  | プロフィール写真URL                        | VARCHAR(255) | —                    |
 | introduction  | 自己紹介                                   | TEXT         | —                    |
 | role          | 権限（USER/ADMIN）                         | VARCHAR(30)  | NOT NULL             |
 | provider      | 認証プロバイダ（LOCAL/GOOGLE/KAKAO/NAVER） | VARCHAR(30)  | NOT NULL             |
-| provider_id   | ソーシャル固有ID                           | VARCHAR(255) | —                    |
-| deleted_at    | ソフト削除日時                             | DATETIME     | —                    |
-| created_at    | 作成日時                                   | DATETIME     | NOT NULL             |
+| providerId    | ソーシャル固有ID                           | VARCHAR(255) | —                    |
+| deletedAt     | ソフト削除日時                             | DATETIME     | —                    |
+| suspendedUntil | 通報処理による利用停止の期限 | DATETIME | — |
+| createdAt     | 作成日時                                   | DATETIME     | NOT NULL             |
 
 #### `post` テーブル
 
 | 物理名     | 論理名                 | 型           | PK/FK/その他       |
 | ---------- | ---------------------- | ------------ | ------------------ |
 | id         | 投稿PK                 | BIGINT       | PK, AUTO_INCREMENT |
-| user_id    | 著者ID                 | BIGINT       | NOT NULL           |
+| userId     | 著者ID                 | BIGINT       | NOT NULL           |
 | title      | タイトル               | VARCHAR(255) | NOT NULL           |
 | content    | 本文（マークダウンテキスト） | TEXT         | —                  |
-| is_active  | 有効フラグ             | TINYINT(1)   | DEFAULT 1          |
-| deleted_at | ソフト削除日時         | DATETIME     | —                  |
-| created_at | 作成日時               | DATETIME     | NOT NULL           |
-| updated_at | 更新日時               | DATETIME     | —                  |
+| isActive   | 有効フラグ             | TINYINT(1)   | DEFAULT 1          |
+| deletedAt  | ソフト削除日時         | DATETIME     | —                  |
+| createdAt  | 作成日時               | DATETIME     | NOT NULL           |
+| updatedAt  | 更新日時               | DATETIME     | —                  |
 
 #### `comment` テーブル
 
 | 物理名     | 論理名               | 型           | PK/FK/その他       |
 | ---------- | -------------------- | ------------ | ------------------ |
 | id         | コメントPK           | BIGINT       | PK, AUTO_INCREMENT |
-| comment_id | 親コメントID（返信） | BIGINT       | —                  |
+| commentId  | 親コメントID（返信） | BIGINT       | —                  |
 | content    | 内容                 | VARCHAR(500) | NOT NULL           |
-| post_id    | 投稿FK               | BIGINT       | FK → post.id       |
-| user_id    | 著者FK               | BIGINT       | FK → user.id       |
-| deleted_at | ソフト削除日時       | DATETIME     | —                  |
+| postId     | 投稿FK               | BIGINT       | FK → post.id       |
+| userId     | 著者FK               | BIGINT       | FK → user.id       |
+| deletedAt  | ソフト削除日時       | DATETIME     | —                  |
 
-#### `playlist` / `playlist_item` テーブル
+#### `playlist` / `playlistItem` テーブル
 
 | 物理名  | 論理名         | 型           | PK/FK/その他       |
 | ------- | -------------- | ------------ | ------------------ |
 | id      | プレイリストPK | BIGINT       | PK, AUTO_INCREMENT |
-| user_id | 所有者ID       | BIGINT       | NOT NULL           |
+| userId  | 所有者ID       | BIGINT       | NOT NULL           |
 | title   | タイトル       | VARCHAR(255) | NOT NULL           |
 
 | 物理名    | 論理名         | 型           | PK/FK/その他       |
 | --------- | -------------- | ------------ | ------------------ |
 | id        | アイテムPK     | BIGINT       | PK, AUTO_INCREMENT |
-| play_id   | プレイリストFK | BIGINT       | FK → playlist.id   |
+| playId    | プレイリストFK | BIGINT       | FK → playlist.id   |
 | title     | 曲名           | VARCHAR(255) | NOT NULL           |
 | link      | YouTubeリンク  | VARCHAR(255) | NOT NULL           |
 | thumbnail | サムネイルURL  | VARCHAR(255) | —                  |
@@ -1156,16 +1202,18 @@ user ──1:N── auth_session (Refresh Token)
 | message    | 通知メッセージ     | VARCHAR(500) | NOT NULL           |
 | related_id | 関連ID（postId等） | BIGINT       | —                  |
 | read_at    | 既読日時           | DATETIME     | —                  |
-| created_at | 作成日時           | DATETIME     | NOT NULL           |
+| createdAt  | 作成日時           | DATETIME     | NOT NULL           |
 
-#### `auth_session` テーブル (Refresh Token)
+#### `authSessions` テーブル (Refresh Token)
 
 | 物理名        | 論理名             | 型           | PK/FK/その他       |
 | ------------- | ------------------ | ------------ | ------------------ |
 | id            | セッションPK       | BIGINT       | PK, AUTO_INCREMENT |
-| user_id       | ユーザーFK         | BIGINT       | FK → user.id       |
-| session_token | UUID Refresh Token | VARCHAR(255) | UNIQUE             |
-| expires_at    | 有効期限           | DATETIME     | NOT NULL           |
+| userId        | ユーザーFK         | BIGINT       | FK → user.id       |
+| refreshTokenHash | Refresh Token ハッシュ | VARCHAR(255) | NOT NULL |
+| idleExpiredAt | 未使用時の有効期限 | DATETIME | NOT NULL |
+| absoluteExpiresAt | 最終有効期限 | DATETIME | NOT NULL |
+| revokedAt | 失効日時 | DATETIME | — |
 
 ---
 
@@ -1179,14 +1227,14 @@ user ──1:N── auth_session (Refresh Token)
 ユーザー           Frontend          Spring Boot         Gemini API        MySQL
   │                 │                  │                    │               │
   │─ 検索語入力 ─▶│                  │                    │               │
-  │                 │─ GET /api/search?q= ─▶│              │               │
+  │                 │─ GET /search/hybrid?query= ▶│         │               │
   │                 │                  │─ 1. 検索語正規化  │               │
   │                 │                  │─ 2. Gemini意図分析 ────────────▶│
   │                 │                  │◀─ 検索意図・関連タグ返却 ──────────│
   │                 │                  │─ 3. CommonCodeタグフィルタ ──────▶│
   │                 │                  │─ 4. タグベースPost検索 ─────────▶│
   │                 │                  │─ 5. DSW類似度スコア・ランキング   │
-  │                 │◀─ SmartSearchResponseDto ─│          │               │
+  │                 │◀─ SearchResponseDto ──────│          │               │
   │◀─ 結果レンダリング ─│                  │                    │               │
 ```
 
@@ -1243,7 +1291,7 @@ user ──1:N── auth_session (Refresh Token)
 ```bash
 git clone https://github.com/QCoQCo/LogBook.git
 cd LogBook
-cd logBook && npm install
+cd logBook && npm install --legacy-peer-deps
 ```
 
 **2. 環境変数の設定**
@@ -1271,7 +1319,7 @@ cd spring
 
 #### 事前準備
 
-- **Java 21** 以上 / **Gradle 8.x**
+- **Java 21** 以上（Gradleはリポジトリの `gradlew` を使うためインストール不要）
 - **MySQL 8**（または Aiven Cloud アカウント）
 - プロジェクトルート `.env` ファイル設定
 
@@ -1292,12 +1340,13 @@ sftp.username=YOUR_SFTP_USER
 sftp.password=YOUR_SFTP_PASSWORD
 sftp.uploadPath=images
 
+# JWT署名キー（必須。無い場合はサーバーが起動しない）生成: openssl rand -base64 48
+JWT_SECRET=YOUR_BASE64_SECRET
+
 # Gemini AI
 LLM_GOOGLE_API_KEY=YOUR_GEMINI_API_KEY
 
 # SMTP
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
 SMTP_USERNAME=YOUR_GMAIL
 SMTP_PASSWORD=YOUR_APP_PASSWORD
 
@@ -1309,18 +1358,44 @@ KAKAO_CLIENT_SECRET=YOUR_KAKAO_CLIENT_SECRET
 NAVER_CLIENT_ID=YOUR_NAVER_CLIENT_ID
 NAVER_CLIENT_SECRET=YOUR_NAVER_CLIENT_SECRET
 
-# YouTube / Firebase
+# YouTube（再生リストの取り込み）/ キーが無い場合は yt-dlp を使用
 YOUTUBE_API_KEY=YOUR_YOUTUBE_API_KEY
+YT_DLP_PATH=yt-dlp
+
+# Firebase（フロントエンド）
 VITE_FIREBASE_API_KEY=YOUR_FIREBASE_API_KEY
+VITE_FIREBASE_AUTH_DOMAIN=YOUR_PROJECT.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=YOUR_PROJECT_ID
+VITE_FIREBASE_STORAGE_BUCKET=YOUR_BUCKET
+VITE_FIREBASE_MESSAGING_SENDER_ID=YOUR_SENDER_ID
+VITE_FIREBASE_APP_ID=YOUR_APP_ID
+VITE_FIREBASE_APP_MEASUREMENT_ID=YOUR_MEASUREMENT_ID
+VITE_GOOGLE_MAPS_API_KEY=YOUR_GOOGLE_MAPS_API_KEY
+
+# FirebaseサービスアカウントJSONをBase64エンコードした値（バックエンド、チャットのログイントークン発行用）
+FIREBASE_SERVICE_ACCOUNT_BASE64=YOUR_BASE64_SERVICE_ACCOUNT_JSON
 ```
+
+#### Firebase の設定
+
+チャットは、バックエンドが発行する Custom Token で Firestore にログインして動作します。
+
+1. Firebase コンソールで Firestore と Authentication を有効にします。
+2. プロジェクトの設定 > サービスアカウントで秘密鍵（JSON）を取得し、1行の Base64 に変換して `FIREBASE_SERVICE_ACCOUNT_BASE64` に設定します。この鍵は Firestore の全権限を持つため、リポジトリに含めないでください。
+
+   ```bash
+   base64 < service-account.json | tr -d '\n'
+   ```
+
+3. リポジトリの `firestore.rules` を Firestore のルールに公開します。ルールが変わったバージョンをデプロイするときは、先にルールを公開します。
 
 #### ビルドと実行
 
 ```bash
 cd spring
 
-# ビルド（テスト除外）
-./gradlew build -x test
+# ビルドと単体テスト（DBが必要なテストはCIでのみ実行）
+./gradlew build
 
 # サーバー起動（ポート8080、context-path /api）
 ./gradlew bootRun
@@ -1365,10 +1440,17 @@ cd logBook && npm run dev
 | **Firebase** | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID` 等 | Firebaseコンソールで発行 |
 | **DB**       | `db.host`, `db.port`, `db.name`, `db.username`, `db.password`                       | MySQL接続情報            |
 | **OAuth**    | `GOOGLE_CLIENT_ID`, `KAKAO_CLIENT_ID`, `NAVER_CLIENT_ID` および各 `_SECRET`         | 各開発者コンソールで発行 |
-| **SMTP**     | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`                          | メール送信用             |
+| **SMTP**     | `SMTP_USERNAME`, `SMTP_PASSWORD`                                                    | メール送信用のGmailアカウントとアプリパスワード |
 | **API**      | `VITE_GOOGLE_MAPS_API_KEY`, `YOUTUBE_API_KEY`                                       | 地図・YouTube連携        |
+| **JWT**      | `JWT_SECRET`                                                                        | 必須。Base64で32バイト以上 |
+| **Firebaseサーバー** | `FIREBASE_SERVICE_ACCOUNT_BASE64`                                           | チャットのログイントークン発行 |
+| **本番（任意）** | `ALLOWED_ORIGINS`, `COOKIE_SECURE`, `SFTP_HOST_KEY`, `ROLE_TOGGLE_USER_IDS`     | 以下の説明を参照 |
 
-`.env.example` があればコピーし、値を設定して利用してください。
+- `ALLOWED_ORIGINS`: 本番でAPIとWebSocketを呼び出せるフロントエンドのアドレス（カンマ区切り）。アクセス先が変わったら合わせて変更します。
+- `COOKIE_SECURE`: HTTPSのみでアクセスする場合は `true` にします。
+- `SFTP_HOST_KEY`: `ssh-keyscan -t ed25519 -p <ポート> <ホスト>` の出力1行。設定するとSFTPサーバーの身元を確認します。
+- `ROLE_TOGGLE_USER_IDS`: ヘッダーのUSER/ADMIN切り替えボタンを使えるユーザーid（カンマ区切り）。
+- 本番サーバーの `.env` はDockerが読み込むため、`DB_HOST`、`SFTP_UPLOADPATH` のように大文字の名前を使います。ローカルでは `db.host` 形式も使えます。
 
 ---
 

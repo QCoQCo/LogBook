@@ -1,25 +1,37 @@
+# 이전 버전으로 되돌리기: sudo IMAGE_TAG=<커밋 SHA> docker compose up -d
 services:
     logbook-backend:
-        image: ghcr.io/qcoqco/logbook/backend:latest
+        image: ghcr.io/qcoqco/logbook/backend:${IMAGE_TAG:-latest}
         container_name: logbook-api
         restart: always
         ports:
-            - '8085:8080'
+            # 외부에서는 nginx(80)를 거치고, 8085는 서버 안에서 상태 확인용으로만 사용
+            - '127.0.0.1:8085:8080'
         environment:
             - SPRING_PROFILES_ACTIVE=prod
         env_file:
             - .env
+        logging:
+            driver: json-file
+            options:
+                max-size: '10m'
+                max-file: '5'
         networks:
             - logbook-network
 
     logbook-frontend:
-        image: ghcr.io/qcoqco/logbook/frontend:latest
+        image: ghcr.io/qcoqco/logbook/frontend:${IMAGE_TAG:-latest}
         container_name: logbook-web
         restart: always
         ports:
             - '80:80'
         depends_on:
             - logbook-backend
+        logging:
+            driver: json-file
+            options:
+                max-size: '10m'
+                max-file: '5'
         networks:
             - logbook-network
 
