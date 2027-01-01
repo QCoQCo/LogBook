@@ -6,7 +6,7 @@ import { modalReducer, initialModalState } from './modalReducer';
 import './BlogElementModal.scss';
 import PostListArea from './PostListArea';
 import ImageInputArea from './ImageInputArea';
-import { getCurrentUserId } from '../../utils/auth';
+import { getCurrentUserId } from '../../utils/authStorage';
 import MapInputArea from './MapInputArea';
 
 const BlogElementModal = ({ item, isBlogEditing, releaseModal }) => {

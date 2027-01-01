@@ -20,16 +20,6 @@ const SmartSearchDropdown = ({ results, isLoading, onClose }) => {
     const hasRelatedTopics = relatedTopics.length > 0;
     const hasRecommendedPosts = recommendedPosts.length > 0;
 
-    // Debug logging
-    console.log('[SmartSearchDropdown] Render State:', {
-        hasTags,
-        hasPosts,
-        hasRelatedTopics,
-        searchSource,
-        postsCount: posts.length,
-        tagsCount: recommendedTags.length
-    });
-
     // EMPTY_RESULT_WITH_AI_TAGS인 경우 태그만 표시
     const isEmpty = !hasTags && !hasPosts && !hasRelatedTopics;
     if (isEmpty && searchSource !== 'EMPTY_RESULT_WITH_AI_TAGS') {

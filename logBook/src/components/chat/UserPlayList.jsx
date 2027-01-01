@@ -173,7 +173,7 @@ const UserPlaylist = ({ openYTPopup, playTrackInPopup, currentTrack, isPopupOpen
 
                 // 메시지를 JSON 문자열로 변환하여 전송
                 await sendMessageToRoom(
-                    currentChatRoom.name,
+                    currentChatRoom.roomKey,
                     JSON.stringify(shareMessage),
                     currentUser.id,
                     currentUser.nickName,

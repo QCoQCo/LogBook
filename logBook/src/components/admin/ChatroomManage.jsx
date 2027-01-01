@@ -39,11 +39,7 @@ const CHATROOM_COLUMNS = [
     {
         key: 'capacity',
         label: '정원',
-        render: (value, row) => (
-            <span>
-                {row.currentUsers != null ? row.currentUsers : 0} / {value ?? 50}
-            </span>
-        ),
+        render: (value) => <span>{value ?? 50}</span>,
     },
     {
         key: 'isPrivate',
@@ -85,6 +81,16 @@ const ChatroomManage = () => {
         fetchChatRooms();
     }, [fetchChatRooms]);
 
+    const handleDelete = async (row) => {
+        if (!window.confirm(`"${row.name}" 채팅방을 삭제하시겠습니까? 메시지도 함께 삭제됩니다.`)) return;
+        try {
+            await apiClient.delete(`/admin/chat/chat-rooms/${row.id}`);
+            await fetchChatRooms();
+        } catch (err) {
+            alert(err?.response?.data?.message || '채팅방 삭제에 실패했습니다.');
+        }
+    };
+
     if (error) {
         return (
             <section className="admin-page__content">
@@ -103,6 +109,19 @@ const ChatroomManage = () => {
                 data={chatRooms}
                 loading={loading}
                 emptyMessage="등록된 채팅방이 없습니다."
+                actions={{
+                    label: '관리',
+                    render: (row) =>
+                        !row.isSystem && (
+                            <button
+                                type="button"
+                                className="admin-modal__btn admin-modal__btn--danger"
+                                onClick={() => handleDelete(row)}
+                            >
+                                삭제
+                            </button>
+                        ),
+                }}
             />
         </section>
     );

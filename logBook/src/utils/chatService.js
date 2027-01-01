@@ -6,6 +6,7 @@ import {
     query,
     serverTimestamp,
     limit,
+    limitToLast,
     deleteDoc,
     doc,
     where,
@@ -18,14 +19,18 @@ import { db } from '../firebase/config';
 import apiClient from './apiClient';
 import { ensureFirebaseUser, isFirebaseSignedIn } from './firebaseAuth';
 
+// 비로그인 사용자가 읽을 수 있는 방의 키 (서버, firestore.rules와 동일). 방 이름이 바뀌어도 그대로다.
+export const GUEST_ROOM_KEY = '일반 채팅방';
+
 /**
- * 채팅방 이름을 sanitize하여 collection 이름으로 사용 가능하게 변환
- * @param {string} roomName - 원본 채팅방 이름
+ * 채팅방 키를 sanitize하여 collection 이름으로 사용 가능하게 변환.
+ * 예전 방은 만들 때의 이름이 키이므로 특수문자와 공백이 들어 있을 수 있다.
+ * @param {string} roomKey - 채팅방 고정 키 (room.roomKey)
  * @returns {string} - sanitize된 collection 이름
  */
-export const sanitizeRoomName = (roomName) => {
+export const sanitizeRoomKey = (roomKey) => {
     // 특수문자 제거하고 공백을 언더스코어로 변경
-    return roomName
+    return roomKey
         .replace(/[^a-zA-Z0-9가-힣\s]/g, '') // 특수문자 제거
         .replace(/\s+/g, '_') // 공백을 언더스코어로 변경
         .toLowerCase(); // 소문자로 변환
@@ -33,17 +38,17 @@ export const sanitizeRoomName = (roomName) => {
 
 /**
  * 채팅방의 메시지 collection 이름 생성
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @returns {string} - Firebase collection 이름
  */
-export const getChatRoomCollectionName = (roomName) => {
-    const sanitized = sanitizeRoomName(roomName);
+export const getChatRoomCollectionName = (roomKey) => {
+    const sanitized = sanitizeRoomKey(roomKey);
     return `chatroom_${sanitized}_messages`;
 };
 
 /**
  * 특정 채팅방에 메시지 전송
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {string} messageText - 메시지 내용
  * @param {string|number} userId - 사용자 ID (백엔드 id, DB PK)
  * @param {string} nickName - 사용자 닉네임 (백엔드 nickName과 동일)
@@ -52,7 +57,7 @@ export const getChatRoomCollectionName = (roomName) => {
  * @returns {Promise<string>} - 생성된 메시지 ID
  */
 export const sendMessageToRoom = async (
-    roomName,
+    roomKey,
     messageText,
     userId,
     nickName,
@@ -60,7 +65,7 @@ export const sendMessageToRoom = async (
     loginId = null
 ) => {
     try {
-        const collectionName = getChatRoomCollectionName(roomName);
+        const collectionName = getChatRoomCollectionName(roomKey);
         // 작성자 정보는 서버가 발급한 값을 우선 사용 (Firestore 규칙이 같은 값인지 검사)
         const identity = await ensureFirebaseUser(userId);
         const authorLoginId = identity?.loginId ?? loginId;
@@ -69,7 +74,7 @@ export const sendMessageToRoom = async (
             text: messageText,
             userId: identity?.userId ?? userId,
             nickName: identity?.nickName ?? nickName,
-            roomName: roomName,
+            roomName: roomKey, // 규칙이 정한 필드 이름이라 유지
             sessionId: sessionId,
             timestamp: serverTimestamp(),
             ...(authorLoginId != null && authorLoginId !== '' && { loginId: authorLoginId }),
@@ -85,25 +90,25 @@ export const sendMessageToRoom = async (
 
 /**
  * 특정 채팅방의 메시지들을 실시간으로 구독
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {function} onMessagesUpdate - 메시지 업데이트 콜백 함수
  * @param {function} onError - 에러 처리 콜백 함수
- * @param {number} messageLimit - 가져올 메시지 개수 제한 (기본값: 100)
+ * @param {number} messageLimit - 가져올 최근 메시지 개수 (기본값: 100)
  * @returns {function} - 구독 해제 함수
  */
 export const subscribeToRoomMessages = (
-    roomName,
+    roomKey,
     onMessagesUpdate,
     onError,
     messageLimit = 100
 ) => {
     try {
-        const collectionName = getChatRoomCollectionName(roomName);
+        const collectionName = getChatRoomCollectionName(roomKey);
 
         const messagesQuery = query(
             collection(db, collectionName),
             orderBy('timestamp', 'asc'),
-            limit(messageLimit)
+            limitToLast(messageLimit)
         );
 
         const unsubscribe = onSnapshot(
@@ -119,7 +124,7 @@ export const subscribeToRoomMessages = (
                 onMessagesUpdate(messageList);
             },
             (error) => {
-                console.error(`채팅방 ${roomName} 메시지 구독 오류:`, error);
+                console.error(`채팅방 ${roomKey} 메시지 구독 오류:`, error);
 
                 // 특정 오류 유형에 따른 처리
                 if (error.code === 'permission-denied') {
@@ -145,13 +150,13 @@ export const subscribeToRoomMessages = (
 
 /**
  * 특정 채팅방에서 메시지 삭제
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {string} messageId - 삭제할 메시지 ID
  * @returns {Promise<void>}
  */
-export const deleteMessageFromRoom = async (roomName, messageId) => {
+export const deleteMessageFromRoom = async (roomKey, messageId) => {
     try {
-        const collectionName = getChatRoomCollectionName(roomName);
+        const collectionName = getChatRoomCollectionName(roomKey);
         await deleteDoc(doc(db, collectionName, messageId));
     } catch (error) {
         console.error('메시지 삭제 오류:', error);
@@ -185,13 +190,14 @@ export const createChatRoomViaApi = async (roomData) => {
 };
 
 /**
- * 채팅방 수정 (MySQL API). 이름은 바꿀 수 없음. 일반 방은 생성자, 기본 방은 관리자만 가능.
+ * 채팅방 수정 (MySQL API). 일반 방은 생성자, 기본 방은 관리자만 가능.
  * @param {number} roomId - 수정할 채팅방 ID
- * @param {Object} roomData - { description, capacity, isPrivate, password }. password가 비어 있으면 기존 비밀번호 유지
+ * @param {Object} roomData - { name, description, capacity, isPrivate, password }. password가 비어 있으면 기존 비밀번호 유지
  * @returns {Promise<Object>} - 수정된 채팅방
  */
 export const updateChatRoomViaApi = async (roomId, roomData) => {
     const { data } = await apiClient.patch(`/chat/chat-rooms/${roomId}`, {
+        name: roomData.name,
         description: roomData.description,
         capacity: roomData.capacity,
         isPrivate: roomData.isPrivate,
@@ -223,34 +229,34 @@ export const validateRoomPasswordViaApi = async (roomId, password) => {
 
 /**
  * 특정 채팅방의 메시지 개수 확인 (컬렉션 존재 여부 확인용)
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @returns {Promise<number>} - 메시지 개수
  */
-export const getRoomMessageCount = async (roomName) => {
+export const getRoomMessageCount = async (roomKey) => {
     try {
-        const collectionName = getChatRoomCollectionName(roomName);
+        const collectionName = getChatRoomCollectionName(roomKey);
         const messagesQuery = query(collection(db, collectionName), limit(1));
         const snapshot = await getDocs(messagesQuery);
         return snapshot.size;
     } catch (error) {
-        console.error(`채팅방 ${roomName} 메시지 개수 확인 오류:`, error);
+        console.error(`채팅방 ${roomKey} 메시지 개수 확인 오류:`, error);
         return 0;
     }
 };
 
 /**
  * 채팅방에 첫 번째 메시지가 전송될 때 collection을 초기화
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @returns {Promise<void>}
  */
-export const initializeChatRoom = async (roomName) => {
+export const initializeChatRoom = async (roomKey) => {
     try {
-        const messageCount = await getRoomMessageCount(roomName);
+        const messageCount = await getRoomMessageCount(roomKey);
         if (messageCount === 0) {
             // 채팅방 초기화 준비 완료
         }
     } catch (error) {
-        console.error(`채팅방 ${roomName} 초기화 오류:`, error);
+        console.error(`채팅방 ${roomKey} 초기화 오류:`, error);
         throw error;
     }
 };
@@ -261,7 +267,7 @@ export const initializeChatRoom = async (roomName) => {
 
 /**
  * 채팅방에 사용자 접속 등록 (더 강력한 presence 시스템)
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {string|number} userId - 사용자 ID (백엔드 id, DB PK)
  * @param {string} nickName - 사용자 닉네임 (백엔드 nickName과 동일)
  * @param {string} sessionId - 세션 ID (비로그인 사용자용, 선택사항)
@@ -269,7 +275,7 @@ export const initializeChatRoom = async (roomName) => {
  * @returns {Promise<void>}
  */
 export const joinChatRoom = async (
-    roomName,
+    roomKey,
     userId,
     nickName,
     sessionId = null,
@@ -278,14 +284,15 @@ export const joinChatRoom = async (
     try {
         const identity = await ensureFirebaseUser(userId);
         const authorLoginId = identity?.loginId ?? loginId;
-        const presenceRef = doc(db, 'presence', `${roomName}_${userId}`);
+        const presenceRef = doc(db, 'presence', `${roomKey}_${userId}`);
         const internalSessionId =
             sessionId || `${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
         await setDoc(
             presenceRef,
             {
-                roomName,
+                roomName: roomKey, // 규칙이 문서 id와 같은 값인지 검사
+                collectionName: getChatRoomCollectionName(roomKey), // 규칙이 방 입장 권한을 찾는 데 사용
                 userId: identity?.userId ?? userId,
                 nickName: identity?.nickName ?? nickName,
                 sessionId: internalSessionId, // 세션 ID 저장
@@ -305,22 +312,22 @@ export const joinChatRoom = async (
 
 /**
  * 채팅방에서 사용자 접속 해제 (명시적 퇴장)
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {string} userId - 사용자 ID
  * @returns {Promise<void>}
  */
-export const leaveChatRoom = async (roomName, userId) => {
+export const leaveChatRoom = async (roomKey, userId) => {
     try {
-        const presenceRef = doc(db, 'presence', `${roomName}_${userId}`);
+        const presenceRef = doc(db, 'presence', `${roomKey}_${userId}`);
 
         // 문서가 존재하는지 먼저 확인
         const presenceDoc = await getDoc(presenceRef);
         if (presenceDoc.exists()) {
             await deleteDoc(presenceRef);
 
-            // 퇴장 시 해당 채팅방의 오래된 오프라인 유저들도 정리
+            // 퇴장 시 해당 채팅방의 오래된 접속 정보도 정리
             setTimeout(() => {
-                cleanupOfflinePresenceForRoom(roomName).catch(console.error);
+                cleanupStalePresence(roomKey).catch(console.error);
             }, 1000); // 1초 후 정리
         } else {
         }
@@ -332,13 +339,13 @@ export const leaveChatRoom = async (roomName, userId) => {
 
 /**
  * 사용자의 마지막 활동 시간 업데이트 (heartbeat)
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {string} userId - 사용자 ID
  * @returns {Promise<void>}
  */
-export const updateUserPresence = async (roomName, userId) => {
+export const updateUserPresence = async (roomKey, userId) => {
     try {
-        const presenceRef = doc(db, 'presence', `${roomName}_${userId}`);
+        const presenceRef = doc(db, 'presence', `${roomKey}_${userId}`);
         const presenceDoc = await getDoc(presenceRef);
 
         if (presenceDoc.exists()) {
@@ -354,14 +361,14 @@ export const updateUserPresence = async (roomName, userId) => {
 
 /**
  * 사용자의 온라인 상태를 즉시 변경 (탭 숨김/표시 시 사용)
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {string} userId - 사용자 ID
  * @param {boolean} isOnline - 온라인 상태
  * @returns {Promise<void>}
  */
-export const updateUserOnlineStatus = async (roomName, userId, isOnline) => {
+export const updateUserOnlineStatus = async (roomKey, userId, isOnline) => {
     try {
-        const presenceRef = doc(db, 'presence', `${roomName}_${userId}`);
+        const presenceRef = doc(db, 'presence', `${roomKey}_${userId}`);
         const presenceDoc = await getDoc(presenceRef);
 
         if (presenceDoc.exists()) {
@@ -378,14 +385,17 @@ export const updateUserOnlineStatus = async (roomName, userId, isOnline) => {
 
 /**
  * 특정 채팅방의 접속 유저 목록을 실시간으로 구독
- * @param {string} roomName - 채팅방 이름
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {function} onUsersUpdate - 유저 목록 업데이트 콜백
  * @param {function} onError - 에러 처리 콜백
  * @returns {function} - 구독 해제 함수
  */
-export const subscribeToRoomUsers = (roomName, onUsersUpdate, onError) => {
+export const subscribeToRoomUsers = (roomKey, onUsersUpdate, onError) => {
     try {
-        const usersQuery = query(collection(db, 'presence'), where('roomName', '==', roomName));
+        const usersQuery = query(
+            collection(db, 'presence'),
+            where('collectionName', '==', getChatRoomCollectionName(roomKey))
+        );
 
         const unsubscribe = onSnapshot(
             usersQuery,
@@ -419,7 +429,7 @@ export const subscribeToRoomUsers = (roomName, onUsersUpdate, onError) => {
                 onUsersUpdate(activeUsers);
             },
             (error) => {
-                console.error(`채팅방 ${roomName} 유저 구독 오류:`, error);
+                console.error(`채팅방 ${roomKey} 유저 구독 오류:`, error);
                 if (onError) onError(error);
             }
         );
@@ -455,119 +465,30 @@ export const forceRemoveUserFromAllRooms = async (userId) => {
 };
 
 /**
- * 만료된 presence 문서들을 정리하는 함수
+ * 특정 채팅방의 오래된 presence 문서를 정리하는 함수.
+ * 규칙상 입장할 수 있는 방의 접속 정보만 읽을 수 있으므로 방 단위로 정리한다.
+ * @param {string} roomKey - 채팅방 고정 키
  * @param {number} expireMinutes - 만료 시간 (분, 기본값: 5분)
- * @returns {Promise<number>} - 정리된 문서 수
+ * @returns {Promise<void>}
  */
-export const cleanupExpiredPresence = async (expireMinutes = 5) => {
+export const cleanupStalePresence = async (roomKey, expireMinutes = 5) => {
     try {
-        if (!(await isFirebaseSignedIn())) return 0;
+        if (!(await isFirebaseSignedIn())) return;
         const expiredTime = new Date(Date.now() - expireMinutes * 60 * 1000);
 
-        // 모든 presence 문서들을 조회 (인덱스 없이도 안전)
-        const allPresenceQuery = query(collection(db, 'presence'));
-        const snapshot = await getDocs(allPresenceQuery);
-        const batch = [];
-
-        // 클라이언트 측에서 만료 조건 필터링
-        snapshot.forEach((doc) => {
-            const userData = doc.data();
-            const lastSeen = userData.lastSeen?.toDate() || new Date(0);
-
-            // 만료 시간보다 오래된 문서만 삭제 대상에 추가
-            if (lastSeen < expiredTime) {
-                batch.push(deleteDoc(doc.ref));
-            }
-        });
-
-        if (batch.length > 0) {
-            await Promise.all(batch);
-        }
-
-        return batch.length;
-    } catch (error) {
-        console.error('만료된 presence 정리 오류:', error);
-        return 0;
-    }
-};
-
-/**
- * 오프라인 상태이면서 오래된 presence 문서들을 정리하는 함수 (인덱스 불필요 버전)
- * @param {number} expireMinutes - 만료 시간 (분, 기본값: 10분)
- * @returns {Promise<number>} - 정리된 문서 수
- */
-export const cleanupOfflinePresence = async (expireMinutes = 10) => {
-    try {
-        if (!(await isFirebaseSignedIn())) return 0;
-        const expiredTime = new Date(Date.now() - expireMinutes * 60 * 1000);
-
-        // 먼저 오프라인 상태인 문서들을 조회
-        const offlineQuery = query(collection(db, 'presence'), where('isOnline', '==', false));
-
-        const snapshot = await getDocs(offlineQuery);
-        const batch = [];
-
-        // 클라이언트 측에서 lastSeen 조건 필터링
-        snapshot.forEach((doc) => {
-            const userData = doc.data();
-            const lastSeen = userData.lastSeen?.toDate() || new Date(0);
-
-            // 만료 시간보다 오래된 문서만 삭제 대상에 추가
-            if (lastSeen < expiredTime) {
-                batch.push(deleteDoc(doc.ref));
-            }
-        });
-
-        if (batch.length > 0) {
-            await Promise.all(batch);
-        }
-
-        return batch.length;
-    } catch (error) {
-        console.error('오프라인 presence 정리 오류:', error);
-        return 0;
-    }
-};
-
-/**
- * 특정 채팅방의 오프라인 유저들을 정리하는 함수 (이벤트 기반)
- * @param {string} roomName - 채팅방 이름
- * @param {number} expireMinutes - 만료 시간 (분, 기본값: 5분)
- * @returns {Promise<number>} - 정리된 문서 수
- */
-export const cleanupOfflinePresenceForRoom = async (roomName, expireMinutes = 5) => {
-    try {
-        if (!(await isFirebaseSignedIn())) return 0;
-        const expiredTime = new Date(Date.now() - expireMinutes * 60 * 1000);
-
-        // 특정 채팅방의 오프라인 유저들만 조회
-        const roomOfflineQuery = query(
-            collection(db, 'presence'),
-            where('roomName', '==', roomName),
-            where('isOnline', '==', false)
+        const snapshot = await getDocs(
+            query(
+                collection(db, 'presence'),
+                where('collectionName', '==', getChatRoomCollectionName(roomKey))
+            )
         );
 
-        const snapshot = await getDocs(roomOfflineQuery);
-        const batch = [];
-
-        // 클라이언트 측에서 lastSeen 조건 필터링
-        snapshot.forEach((doc) => {
-            const userData = doc.data();
-            const lastSeen = userData.lastSeen?.toDate() || new Date(0);
-
-            // 만료 시간보다 오래된 문서만 삭제 대상에 추가
-            if (lastSeen < expiredTime) {
-                batch.push(deleteDoc(doc.ref));
-            }
-        });
-
-        if (batch.length > 0) {
-            await Promise.all(batch);
-        }
-
-        return batch.length;
+        // 클라이언트 측에서 만료 조건 필터링
+        const stale = snapshot.docs.filter(
+            (doc) => (doc.data().lastSeen?.toDate() || new Date(0)) < expiredTime
+        );
+        await Promise.all(stale.map((doc) => deleteDoc(doc.ref)));
     } catch (error) {
-        console.error(`채팅방 ${roomName} 오프라인 유저 정리 오류:`, error);
-        return 0;
+        console.error(`채팅방 ${roomKey} 접속 정보 정리 오류:`, error);
     }
 };

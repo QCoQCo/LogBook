@@ -1,7 +1,6 @@
 import { useState, useRef } from 'react';
 import './SignUp.scss';
 import { useNavigate } from 'react-router-dom';
-import { signupClient } from '../../utils/auth';
 
 const SignUp = () => {
     const navigate = new useNavigate();

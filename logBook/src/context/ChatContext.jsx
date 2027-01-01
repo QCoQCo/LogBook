@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, useMemo } 
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import {
+    GUEST_ROOM_KEY,
     sendMessageToRoom,
     subscribeToRoomMessages,
     deleteMessageFromRoom,
@@ -14,9 +15,7 @@ import {
     updateUserPresence,
     updateUserOnlineStatus,
     subscribeToRoomUsers,
-    cleanupExpiredPresence,
-    cleanupOfflinePresence,
-    cleanupOfflinePresenceForRoom,
+    cleanupStalePresence,
 } from '../utils/chatService';
 
 // ChatContext 생성
@@ -88,7 +87,7 @@ export const ChatProvider = ({ children }) => {
 
             if (!currentChatRoom && roomList.length > 0) {
                 const defaultRoom =
-                    roomList.find((room) => room.name === '일반 채팅방') || roomList[0];
+                    roomList.find((room) => room.roomKey === GUEST_ROOM_KEY) || roomList[0];
                 setCurrentChatRoom(defaultRoom);
             }
         } catch (error) {
@@ -102,12 +101,12 @@ export const ChatProvider = ({ children }) => {
     // 채팅방 변경 (강력한 퇴장 처리 포함)
     const switchChatRoom = useCallback(
         async (chatRoom) => {
-            if (currentChatRoom?.name === chatRoom.name) return;
+            if (currentChatRoom?.id === chatRoom.id) return;
 
             try {
                 // 이전 채팅방에서 강제 퇴장 처리
                 if (currentChatRoom && currentUserId) {
-                    await leaveChatRoom(currentChatRoom.name, currentUserId);
+                    await leaveChatRoom(currentChatRoom.roomKey, currentUserId);
                 }
 
                 // 이전 구독 해제
@@ -137,7 +136,7 @@ export const ChatProvider = ({ children }) => {
             await handleAsyncOperation(
                 () =>
                     sendMessageToRoom(
-                        currentChatRoom.name,
+                        currentChatRoom.roomKey,
                         messageText,
                         userId,
                         nickName,
@@ -152,27 +151,29 @@ export const ChatProvider = ({ children }) => {
         [currentChatRoom]
     );
 
-    // 방 설정이 바뀌어 권한을 잃으면 일반 채팅방으로 이동 (머물면 새 비밀번호로 다시 입장할 수 없음)
-    const leaveRevokedRoom = useCallback(async (roomName) => {
+    // 방 설정이 바뀌어 권한을 잃으면 기본 방으로 이동 (머물면 새 비밀번호로 다시 입장할 수 없음)
+    const leaveRevokedRoom = useCallback(async (room) => {
         try {
             const roomList = await fetchChatRoomList();
-            const defaultRoom = roomList.find((room) => room.name === '일반 채팅방');
-            if (!defaultRoom || roomName === defaultRoom.name) return;
+            const defaultRoom = roomList.find((r) => r.roomKey === GUEST_ROOM_KEY);
+            if (!defaultRoom || room.id === defaultRoom.id) return;
             setChatRoomList(roomList);
-            setCurrentChatRoom((prev) => (prev?.name === roomName ? defaultRoom : prev));
-            alert(`"${roomName}" 채팅방의 설정이 바뀌어 일반 채팅방으로 이동합니다.`);
+            setCurrentChatRoom((prev) => (prev?.id === room.id ? defaultRoom : prev));
+            alert(
+                `"${room.name}" 채팅방의 설정이 바뀌어 "${defaultRoom.name}" 방으로 이동합니다.`
+            );
         } catch (error) {
             console.error('채팅방 이동 오류:', error);
         }
     }, []);
 
     // 현재 채팅방의 실시간 메시지 구독 (의존성 제거하여 무한 루프 방지)
-    const subscribeToCurrentRoomMessages = useCallback((roomName) => {
-        if (!roomName) return null;
+    const subscribeToCurrentRoomMessages = useCallback((room) => {
+        if (!room) return null;
 
         try {
             const unsubscribe = subscribeToRoomMessages(
-                roomName,
+                room.roomKey,
                 (messageList) => {
                     setMessages(messageList);
                 },
@@ -181,7 +182,7 @@ export const ChatProvider = ({ children }) => {
                     if (error.code === 'permission-denied') {
                         setMessages([]);
                         // Firebase 로그인 전에 거부된 경우는 로그인 후 다시 구독하므로 제외
-                        if (auth.currentUser) leaveRevokedRoom(roomName);
+                        if (auth.currentUser) leaveRevokedRoom(room);
                         return;
                     }
                     setError('메시지 로딩에 실패했습니다.');
@@ -207,7 +208,7 @@ export const ChatProvider = ({ children }) => {
             }
 
             await handleAsyncOperation(
-                () => deleteMessageFromRoom(currentChatRoom.name, messageId),
+                () => deleteMessageFromRoom(currentChatRoom.roomKey, messageId),
                 setLoading,
                 setError,
                 '메시지 삭제에 실패했습니다.'
@@ -244,7 +245,7 @@ export const ChatProvider = ({ children }) => {
         }
     }, []);
 
-    // 채팅방 수정 (이름 제외)
+    // 채팅방 수정
     const updateChatRoom = useCallback(async (roomId, roomData) => {
         try {
             const updated = await handleAsyncOperation(
@@ -293,9 +294,9 @@ export const ChatProvider = ({ children }) => {
     );
 
     // 실시간 접속 유저 관리 함수들 - userId=DB id, nickName, loginId=프로필 조회용
-    const joinRoom = useCallback(async (roomName, userId, nickName, port, loginId = null) => {
+    const joinRoom = useCallback(async (roomKey, userId, nickName, port, loginId = null) => {
         try {
-            await joinChatRoom(roomName, userId, nickName, port, loginId);
+            await joinChatRoom(roomKey, userId, nickName, port, loginId);
             setCurrentUserId(userId);
         } catch (error) {
             console.error('채팅방 입장 오류:', error);
@@ -303,9 +304,9 @@ export const ChatProvider = ({ children }) => {
     }, []);
 
     const leaveRoom = useCallback(
-        async (roomName, userId) => {
+        async (roomKey, userId) => {
             try {
-                await leaveChatRoom(roomName, userId);
+                await leaveChatRoom(roomKey, userId);
 
                 // heartbeat 정리
                 if (presenceHeartbeat) {
@@ -321,7 +322,7 @@ export const ChatProvider = ({ children }) => {
 
     // heartbeat 설정 (주기적 생존 신호)
     const setupPresenceHeartbeat = useCallback(
-        (roomName, userId) => {
+        (roomKey, userId) => {
             // 기존 heartbeat 정리
             if (presenceHeartbeat) {
                 clearInterval(presenceHeartbeat);
@@ -331,7 +332,7 @@ export const ChatProvider = ({ children }) => {
             // 30초마다 생존 신호 전송
             const heartbeatInterval = setInterval(async () => {
                 try {
-                    await updateUserPresence(roomName, userId);
+                    await updateUserPresence(roomKey, userId);
                 } catch (error) {
                     console.error('Heartbeat 전송 오류:', error);
                 }
@@ -343,17 +344,17 @@ export const ChatProvider = ({ children }) => {
     );
 
     // 채팅방 유저 구독 (의존성 제거하여 무한 루프 방지)
-    const subscribeToCurrentRoomUsers = useCallback((roomName) => {
-        if (!roomName) return null;
+    const subscribeToCurrentRoomUsers = useCallback((roomKey) => {
+        if (!roomKey) return null;
 
         try {
             const unsubscribe = subscribeToRoomUsers(
-                roomName,
+                roomKey,
                 (users) => {
                     setRoomUsers((prev) => {
                         // 동일한 데이터인 경우 업데이트하지 않음
-                        if (prev[roomName] === users) return prev;
-                        return { ...prev, [roomName]: users };
+                        if (prev[roomKey] === users) return prev;
+                        return { ...prev, [roomKey]: users };
                     });
                 },
                 (error) => {
@@ -371,7 +372,7 @@ export const ChatProvider = ({ children }) => {
     // 현재 채팅방의 실제 접속 유저수 가져오기
     const getCurrentRoomUserCount = useCallback(() => {
         if (!currentChatRoom) return 0;
-        const users = roomUsers[currentChatRoom.name] || [];
+        const users = roomUsers[currentChatRoom.roomKey] || [];
         return users.length;
     }, [currentChatRoom, roomUsers]);
 
@@ -412,11 +413,11 @@ export const ChatProvider = ({ children }) => {
             cleanupSubscriptions();
 
             // 새 채팅방 메시지 구독
-            messageUnsubscribe = subscribeToCurrentRoomMessages(currentChatRoom.name);
+            messageUnsubscribe = subscribeToCurrentRoomMessages(currentChatRoom);
             setMessagesUnsubscribe(() => messageUnsubscribe);
 
             // 새 채팅방 유저 구독
-            userUnsubscribe = subscribeToCurrentRoomUsers(currentChatRoom.name);
+            userUnsubscribe = subscribeToCurrentRoomUsers(currentChatRoom.roomKey);
             setUsersUnsubscribe(() => userUnsubscribe);
         } else {
             // 채팅방이 없는 경우 메시지 초기화
@@ -431,25 +432,13 @@ export const ChatProvider = ({ children }) => {
         };
     }, [currentChatRoom, firebaseUid]); // subscribeToCurrentRoomMessages, subscribeToCurrentRoomUsers 의존성 제거
 
-    // 주기적 정리 작업 시스템
+    // 현재 채팅방의 오래된 접속 정보를 주기적으로 정리 (5분마다)
     useEffect(() => {
-        // 초기 정리 (앱 시작 후 30초 후)
-        const initialCleanupTimeout = setTimeout(() => {
-            cleanupExpiredPresence(10).catch(console.error);
-            cleanupOfflinePresence(20).catch(console.error);
-        }, 30000);
-
-        // 주기적 정리 (5분마다)
-        const periodicCleanupInterval = setInterval(() => {
-            cleanupExpiredPresence(5).catch(console.error); // 5분 이상 비활성 유저 정리
-            cleanupOfflinePresence(10).catch(console.error); // 10분 이상 오프라인 유저 정리
-        }, 5 * 60 * 1000); // 5분 간격
-
-        return () => {
-            clearTimeout(initialCleanupTimeout);
-            clearInterval(periodicCleanupInterval);
-        };
-    }, []);
+        const roomKey = currentChatRoom?.roomKey;
+        if (!roomKey) return;
+        const interval = setInterval(() => cleanupStalePresence(roomKey), 5 * 60 * 1000);
+        return () => clearInterval(interval);
+    }, [currentChatRoom?.roomKey]);
 
     // 컴포넌트 언마운트 시 정리
     useEffect(() => {
@@ -461,7 +450,7 @@ export const ChatProvider = ({ children }) => {
 
             // 현재 사용자가 모든 채팅방에서 퇴장 처리
             if (currentUserId && currentChatRoom) {
-                leaveChatRoom(currentChatRoom.name, currentUserId).catch(console.error);
+                leaveChatRoom(currentChatRoom.roomKey, currentUserId).catch(console.error);
             }
         };
     }, []); // 컴포넌트 언마운트 시에만 실행되도록 빈 배열

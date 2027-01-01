@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { createContext, useContext, useState, useRef, useCallback, useMemo } from 'react';
 import apiClient from '../utils/apiClient';
 
 // UserDataContext 생성
@@ -9,42 +9,40 @@ const isGuestUser = (userId) => {
     return !userId || (typeof userId === 'string' && userId.startsWith('guest_'));
 };
 
+// 한 번에 조회할 수 있는 최대 인원 (서버 제한과 같음)
+const MAX_USERS_PER_REQUEST = 100;
+
 export const UserDataProvider = ({ children }) => {
-    // 사용자 데이터 관리
+    // 화면에 필요해서 조회한 사용자들
     const [userData, setUserData] = useState([]);
-    const [userDataLoading, setUserDataLoading] = useState(false);
-    const [userDataLoaded, setUserDataLoaded] = useState(false);
+    const requestedKeysRef = useRef(new Set()); // 이미 요청한 식별자 (중복 요청 방지)
 
-    // 사용자 데이터 로딩 함수 (백엔드 API 사용, 실패 시 빈 배열로 완료)
-    const loadUserData = useCallback(async () => {
-        if (userDataLoaded || userDataLoading) return; // 이미 로드되었거나 로딩 중이면 중복 실행 방지
+    // id(숫자) 또는 loginId(문자열) 목록으로 사용자 조회
+    const loadUsers = useCallback(async (keys) => {
+        const newKeys = [...new Set(keys)].filter(
+            (key) => !isGuestUser(key) && !requestedKeysRef.current.has(String(key))
+        );
+        newKeys.forEach((key) => requestedKeysRef.current.add(String(key)));
 
-        try {
-            setUserDataLoading(true);
-            const { data } = await apiClient.get('/users', { params: { limit: 500 } });
-            // 백엔드 DTO: id, loginId, nickName, userEmail, profilePhoto, introduction
-            // 프론트 호환: userId(loginId)로 Map 검색하므로 userId 필드 추가
-            const users = Array.isArray(data) ? data.map((u) => ({ ...u, userId: u.loginId })) : [];
-            setUserData(users);
-            setUserDataLoaded(true);
-        } catch (error) {
-            // 401(미로그인) 등으로 실패해도 빈 배열로 완료 처리하여 재시도 가능
-            if (error?.response?.status === 401) {
-                setUserData([]);
-            }
-            setUserDataLoaded(true);
-            if (error?.response?.status !== 401) {
+        for (let i = 0; i < newKeys.length; i += MAX_USERS_PER_REQUEST) {
+            const chunk = newKeys.slice(i, i + MAX_USERS_PER_REQUEST);
+            const ids = chunk.filter((key) => typeof key === 'number');
+            const loginIds = chunk.filter((key) => typeof key !== 'number');
+            try {
+                const { data } = await apiClient.get('/users', {
+                    params: { ids: ids.join(','), loginIds: loginIds.join(',') },
+                });
+                // 프론트 호환: userId(loginId)로 검색하므로 userId 필드 추가
+                const users = data.map((u) => ({ ...u, userId: u.loginId }));
+                setUserData((prev) => [
+                    ...prev.filter((p) => !users.some((u) => u.id === p.id)),
+                    ...users,
+                ]);
+            } catch (error) {
+                chunk.forEach((key) => requestedKeysRef.current.delete(String(key))); // 다음에 다시 시도
                 console.error('사용자 데이터 로드 실패:', error);
             }
-        } finally {
-            setUserDataLoading(false);
         }
-    }, [userDataLoaded, userDataLoading]);
-
-    // 로그인 후 사용자 목록 재요청용 (userDataLoaded 초기화 후 loadUserData 호출)
-    const refetchUserData = useCallback(() => {
-        setUserDataLoaded(false);
-        setUserDataLoading(false);
     }, []);
 
     // 사용자 데이터를 Map으로 변환하여 검색 성능 향상
@@ -108,33 +106,15 @@ export const UserDataProvider = ({ children }) => {
         );
     }, []);
 
-    // 사용자 데이터 로드 (컴포넌트 마운트 시)
-    useEffect(() => {
-        loadUserData();
-    }, [loadUserData]);
-
     // 사용자 데이터 관련 값들
     const userDataValues = useMemo(
         () => ({
-            userData,
-            userDataLoading,
-            userDataLoaded,
-            loadUserData,
-            refetchUserData,
+            loadUsers,
             getUserProfilePhoto,
             getUserInfo,
             updateUserInCache,
         }),
-        [
-            userData,
-            userDataLoading,
-            userDataLoaded,
-            loadUserData,
-            refetchUserData,
-            getUserProfilePhoto,
-            getUserInfo,
-            updateUserInCache,
-        ]
+        [loadUsers, getUserProfilePhoto, getUserInfo, updateUserInCache]
     );
 
     return <UserDataContext.Provider value={userDataValues}>{children}</UserDataContext.Provider>;

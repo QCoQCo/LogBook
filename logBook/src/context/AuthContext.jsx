@@ -1,37 +1,19 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { initAuthChannel, addAuthListener, sendAuthEvent } from '../utils/sessionSync';
 import {
-    initAuthChannel,
-    addAuthListener,
-    migrateLocalToSession,
-    sendAuthEvent,
-} from '../utils/sessionSync';
+    getStoredUser,
+    setStoredUser,
+    clearStoredUser,
+    decodeToken,
+} from '../utils/authStorage';
 import { forceRemoveUserFromAllRooms } from '../utils/chatService';
 import { syncFirebaseUser } from '../utils/firebaseAuth';
-import apiClient from '../utils/apiClient';
+import apiClient, { getAccessToken } from '../utils/apiClient';
 
-// JWT payload에서 auth 클레임 추출 (예: "ROLE_ADMIN" -> "ADMIN")
+// JWT payload에서 역할 추출. auth 클레임은 "ROLE_USER,FACTOR_PASSWORD"처럼 여러 권한일 수 있음
 const getRoleFromToken = (token) => {
-    try {
-        if (!token) return null;
-        const base64Url = token.split('.')[1];
-        const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-        const jsonPayload = decodeURIComponent(
-            atob(base64)
-                .split('')
-                .map(function (c) {
-                    return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-                })
-                .join(''),
-        );
-        const payload = JSON.parse(jsonPayload);
-        const auth = payload.auth;
-        if (!auth) return null;
-        // Spring Security는 "ROLE_ADMIN", "ROLE_USER" 형태로 저장
-        const role = auth.startsWith('ROLE_') ? auth.slice(5) : auth;
-        return role === 'ADMIN' || role === 'USER' || role === 'GUEST' ? role : null;
-    } catch (e) {
-        return null;
-    }
+    const authorities = decodeToken(token)?.auth?.split(',') ?? [];
+    return ['ADMIN', 'USER', 'GUEST'].find((role) => authorities.includes(`ROLE_${role}`)) ?? null;
 };
 
 // 저장된 사용자 객체에 role이 없으면 JWT에서 채움 (관리자 로그인 시 토글 기본값 반영)
@@ -51,103 +33,44 @@ export const AuthProvider = ({ children }) => {
     const [roleOverride, setRoleOverride] = useState(null);
     const [isAuthReady, setIsAuthReady] = useState(false);
 
-    const isTokenExpired = useCallback((token) => {
-        try {
-            if (!token) return true;
-            const base64Url = token.split('.')[1];
-            const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-            const jsonPayload = decodeURIComponent(
-                atob(base64)
-                    .split('')
-                    .map(function (c) {
-                        return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-                    })
-                    .join(''),
-            );
-            const payload = JSON.parse(jsonPayload);
-            const now = Math.floor(Date.now() / 1000);
-            return payload.exp ? payload.exp < now : true;
-        } catch (e) {
-            return true;
-        }
-    }, []);
-
     useEffect(() => {
         try {
             initAuthChannel();
         } catch (e) {}
-        try {
-            migrateLocalToSession();
-        } catch (e) {}
-
-        const initializeUser = () => {
-            try {
-                const raw =
-                    sessionStorage.getItem('logbook_current_user') ||
-                    localStorage.getItem('logbook_current_user');
-                if (raw) {
-                    const parsed = JSON.parse(raw);
-                    if (parsed.token && isTokenExpired(parsed.token)) {
-                        // 만료된 토큰 발견 시 즉시 정리
-                        sessionStorage.removeItem('logbook_current_user');
-                        localStorage.removeItem('logbook_current_user');
-                        setCurrentUser(null);
-                    } else {
-                        setCurrentUser(ensureUserRole(parsed));
-                    }
-                } else {
-                    setCurrentUser(null);
+        const initializeUser = async () => {
+            if (getStoredUser()) {
+                try {
+                    // 토큰이 만료됐으면 refresh 쿠키로 갱신하고, 서버가 거절하면 logout 이벤트로 정리됨
+                    await getAccessToken();
+                } catch (e) {
+                    console.warn('토큰 갱신 실패:', e.message);
                 }
-            } catch (e) {
-                setCurrentUser(null);
             }
+            setCurrentUser(ensureUserRole(getStoredUser()));
             setIsAuthReady(true);
         };
 
-        initializeUser();
-
         const unsub = addAuthListener((data) => {
             if (!data || !data.type) return;
-            if (data.type === 'request') {
-                try {
-                    const raw =
-                        sessionStorage.getItem('logbook_current_user') ||
-                        localStorage.getItem('logbook_current_user');
-                    if (raw) {
-                        const payload = JSON.parse(raw);
-                        sendAuthEvent('login', payload);
-                    }
-                } catch (e) {}
-                return;
-            }
-            if (data.type === 'login') {
-                try {
-                    if (data.payload) {
-                        const userWithRole = ensureUserRole(data.payload);
-                        sessionStorage.setItem(
-                            'logbook_current_user',
-                            JSON.stringify(userWithRole),
-                        );
-                        setCurrentUser(userWithRole);
-                    }
-                } catch (e) {}
+            if (data.type === 'login' && data.payload) {
+                setCurrentUser(ensureUserRole(data.payload));
             }
             if (data.type === 'logout') {
-                try {
-                    sessionStorage.removeItem('logbook_current_user');
-                    localStorage.removeItem('logbook_current_user'); // 동기화 보장
-                } catch (e) {}
+                clearStoredUser();
                 setCurrentUser(null);
                 setRoleOverride(null);
             }
         });
+
+        // 로그아웃 이벤트를 놓치지 않도록 리스너를 등록한 뒤에 시작
+        initializeUser();
 
         return () => {
             try {
                 unsub && unsub();
             } catch (e) {}
         };
-    }, [isTokenExpired]);
+    }, []);
 
     // Firestore 규칙이 사용자를 확인할 수 있도록 Firebase 로그인 상태를 맞춤
     useEffect(() => {
@@ -158,53 +81,30 @@ export const AuthProvider = ({ children }) => {
         syncFirebaseUser(user).catch((error) => console.warn('Firebase 로그인 오류:', error));
     }, [isAuthReady, currentUser?.id, currentUser?.loginId, currentUser?.nickName]);
 
-    const login = useCallback((payload, persist = false) => {
+    const login = useCallback((payload) => {
         const userWithRole = ensureUserRole(payload);
-        try {
-            sessionStorage.setItem('logbook_current_user', JSON.stringify(userWithRole));
-            if (persist) localStorage.setItem('logbook_current_user', JSON.stringify(userWithRole));
-            setCurrentUser(userWithRole);
-            sendAuthEvent('login', userWithRole);
-        } catch (e) {
-            setCurrentUser(userWithRole);
-        }
+        setStoredUser(userWithRole);
+        setCurrentUser(userWithRole);
+        sendAuthEvent('login', userWithRole);
     }, []);
 
     // 로그인한 사용자 정보 일부 갱신 (프로필 사진·닉네임 등 수정 후 헤더/모달 반영용)
-    const updateCurrentUser = useCallback((updates) => {
-        if (!updates || Object.keys(updates).length === 0) return;
-        setCurrentUser((prev) => {
-            if (!prev) return prev;
-            const next = { ...prev, ...updates };
-            try {
-                sessionStorage.setItem('logbook_current_user', JSON.stringify(next));
-                if (localStorage.getItem('logbook_current_user')) {
-                    localStorage.setItem('logbook_current_user', JSON.stringify(next));
-                }
-                sendAuthEvent('login', next);
-            } catch (e) {
-                // ignore
-            }
-            return next;
-        });
-    }, []);
+    const updateCurrentUser = useCallback(
+        (updates) => {
+            // 화면 상태의 토큰은 갱신 전 값일 수 있으므로 저장된 값에 합침
+            const stored = getStoredUser();
+            if (!stored || !updates || Object.keys(updates).length === 0) return;
+            login({ ...stored, ...updates });
+        },
+        [login],
+    );
 
     /** 역할을 DB에 반영하고 새 토큰으로 갱신. (관리자만 성공, 비관리자는 403) */
     const updateRoleInBackend = useCallback(async (role) => {
         if (role !== 'USER' && role !== 'ADMIN') return;
         try {
             const { data } = await apiClient.patch('/users/me/role', { role });
-            const payload = { ...data.user, token: data.token };
-            try {
-                sessionStorage.setItem('logbook_current_user', JSON.stringify(payload));
-                if (localStorage.getItem('logbook_current_user')) {
-                    localStorage.setItem('logbook_current_user', JSON.stringify(payload));
-                }
-                sendAuthEvent('login', payload);
-            } catch (e) {
-                // ignore
-            }
-            setCurrentUser(payload);
+            login({ ...data.user, token: data.token });
             setRoleOverride(null);
             return { ok: true };
         } catch (err) {
@@ -218,26 +118,27 @@ export const AuthProvider = ({ children }) => {
                 message: err?.response?.data?.message || '역할 변경에 실패했습니다.',
             };
         }
-    }, []);
+    }, [login]);
 
     const logout = useCallback(async () => {
-        try {
-            if (currentUser?.id) {
-                await forceRemoveUserFromAllRooms(currentUser.id);
-            }
-        } catch (error) {
-            console.error('로그아웃 시 채팅방 퇴장 처리 오류:', error);
-        }
+        // 서버의 refresh 세션 폐기. 둘 중 하나가 실패해도 이 브라우저에서는 로그아웃
+        const results = await Promise.allSettled([
+            apiClient.post('/auth/logout'),
+            // Firestore에 연결할 수 없으면 응답이 오지 않으므로 오래 기다리지 않음
+            currentUser?.id &&
+                Promise.race([
+                    forceRemoveUserFromAllRooms(currentUser.id),
+                    new Promise((resolve) => setTimeout(resolve, 3000)),
+                ]),
+        ]);
+        results
+            .filter((result) => result.status === 'rejected')
+            .forEach((result) => console.error('로그아웃 처리 오류:', result.reason));
 
-        try {
-            sessionStorage.removeItem('logbook_current_user');
-            localStorage.removeItem('logbook_current_user');
-            setCurrentUser(null);
-            setRoleOverride(null);
-            sendAuthEvent('logout');
-        } catch (e) {
-            setCurrentUser(null);
-        }
+        clearStoredUser();
+        setCurrentUser(null);
+        setRoleOverride(null);
+        sendAuthEvent('logout');
     }, [currentUser?.id]);
 
     // 실제 권한: 오버라이드가 있으면 그대로, 없으면 currentUser.role, 없으면 'USER'

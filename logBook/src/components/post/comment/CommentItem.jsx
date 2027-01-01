@@ -76,7 +76,7 @@ const CommentItem = ({
                         <span className="comment-date">
                             {new Date(comment.createdAt).toLocaleString()}
                         </span>
-                        {currentUser?.nickName === comment.nickName && !comment.deletedAt && (
+                        {currentUser?.id === comment.userId && !comment.deletedAt && (
                             <div className="comment-buttons">
                                 <button onClick={handleClickEdit}>수정</button>
                                 <button onClick={handleClickDelete}>삭제</button>
@@ -94,6 +94,7 @@ const CommentItem = ({
                                 value={editContent}
                                 onChange={(e) => setEditContent(e.target.value)}
                                 className="edit-textarea"
+                                maxLength={MAX_LENGTH}
                             />
                             <div className="edit-actions">
                                 <button onClick={() => setIsEditing(false)}>취소</button>

@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { useChat } from '../../context';
+import { GUEST_ROOM_KEY } from '../../utils/chatService';
 
 // 열 때마다 새로 마운트되므로 room 값으로 초기화
 const EditChatRoomModal = ({ room, onClose }) => {
     const { updateChatRoom } = useChat();
     const [form, setForm] = useState({
+        name: room.name,
         description: room.description || '',
         capacity: String(room.capacity),
         isPrivate: room.isPrivate,
@@ -14,7 +16,7 @@ const EditChatRoomModal = ({ room, onClose }) => {
     const [saving, setSaving] = useState(false);
 
     // 비로그인 사용자가 읽는 방이라 비공개로 바꿀 수 없음 (서버와 같은 조건)
-    const canBePrivate = room.name !== '일반 채팅방';
+    const canBePrivate = room.roomKey !== GUEST_ROOM_KEY;
     const needsPassword = form.isPrivate && !room.isPrivate;
 
     const change = (values) => {
@@ -26,6 +28,11 @@ const EditChatRoomModal = ({ room, onClose }) => {
         e.preventDefault();
         if (saving) return;
 
+        const name = form.name.trim();
+        if (!name) {
+            setError('채팅방 이름을 입력해주세요.');
+            return;
+        }
         const capacity = Number(form.capacity);
         if (!Number.isInteger(capacity) || capacity < 2 || capacity > 500) {
             setError('최대 인원은 2~500명이어야 합니다.');
@@ -38,7 +45,7 @@ const EditChatRoomModal = ({ room, onClose }) => {
 
         setSaving(true);
         try {
-            await updateChatRoom(room.id, { ...form, capacity });
+            await updateChatRoom(room.id, { ...form, name, capacity });
             onClose();
         } catch (err) {
             setError(err.message);
@@ -56,8 +63,15 @@ const EditChatRoomModal = ({ room, onClose }) => {
             >
                 <h3>채팅방 수정</h3>
                 <div className='form-group'>
-                    <label htmlFor='edit-room-name'>채팅방 이름 (변경 불가)</label>
-                    <input id='edit-room-name' type='text' value={room.name} disabled />
+                    <label htmlFor='edit-room-name'>채팅방 이름 *</label>
+                    <input
+                        id='edit-room-name'
+                        type='text'
+                        value={form.name}
+                        onChange={(e) => change({ name: e.target.value })}
+                        placeholder='채팅방 이름을 입력하세요'
+                        maxLength={30}
+                    />
                 </div>
                 <div className='form-group'>
                     <label htmlFor='edit-room-description'>설명</label>

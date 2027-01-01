@@ -23,7 +23,7 @@ ENV VITE_FIREBASE_APP_MEASUREMENT_ID=$VITE_FIREBASE_APP_MEASUREMENT_ID
 ENV VITE_GOOGLE_MAPS_API_KEY=$VITE_GOOGLE_MAPS_API_KEY
 
 COPY package*.json ./
-RUN npm install --legacy-peer-deps
+RUN npm ci --legacy-peer-deps
 COPY . .
 RUN npm run build
 

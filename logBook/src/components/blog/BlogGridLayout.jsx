@@ -3,7 +3,7 @@ import apiClient from '../../utils/apiClient';
 import ReactGridLayout from 'react-grid-layout';
 import { useEffect, useState } from 'react';
 import { useBlog } from '../../context';
-import { getCurrentUserId } from '../../utils/auth';
+import { getCurrentUserId } from '../../utils/authStorage';
 import BlogLayoutItem from './BlogLayoutItem';
 
 import './BlogGridLayout.scss';
@@ -38,12 +38,9 @@ const BlogGridLayout = ({ userId, enableModal }) => {
                 return;
             }
 
-            console.log(blogData);
             const layoutData = blogData.layout;
             const elementData = blogData.elements;
             const blogColorTheme = blogData.colorTheme;
-
-            console.log(blogColorTheme);
 
             const numbersFromLayoutId = layoutData.map((item) => parseInt(item.i.split('-')[1]));
 

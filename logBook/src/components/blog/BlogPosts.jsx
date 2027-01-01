@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { getCurrentUserId } from '../../utils/auth';
+import { getCurrentUserId } from '../../utils/authStorage';
 
 import './BlogPosts.scss';
 

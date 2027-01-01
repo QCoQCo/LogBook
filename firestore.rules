@@ -54,9 +54,12 @@ service cloud.firestore {
 
     function isValidPresence(data, presenceId) {
       return data.keys().hasOnly(['roomName', 'userId', 'nickName', 'userName', 'sessionId', 'loginId',
-                                  'joinedAt', 'lastSeen', 'isOnline', 'browserTab'])
+                                  'joinedAt', 'lastSeen', 'isOnline', 'browserTab', 'collectionName'])
         && data.roomName is string && data.roomName.size() <= 100
         && presenceId == data.roomName + '_' + request.auth.uid
+        // 배포 전 화면은 collectionName을 보내지 않는다. 없는 문서는 접속자 목록에 나오지 않으므로 허용한다.
+        && (!('collectionName' in data)
+          || (isMessageCollection(data.collectionName) && canEnterRoom(data.collectionName)))
         && data.lastSeen == request.time
         && isOwnProfile(data);
     }
@@ -82,9 +85,11 @@ service cloud.firestore {
       allow delete: if isMessageCollection(collectionName) && isSelf(resource.data.userId);
     }
 
-    // 접속자: 비로그인 사용자는 일반 채팅방 접속자만 볼 수 있다
+    // 접속자: 메시지를 읽을 수 있는 방의 접속자만 볼 수 있다.
+    // 목록 조회는 collectionName이나 본인 userId를 조건으로 걸어야 한다.
     match /presence/{presenceId} {
-      allow read: if isSignedIn() || resource.data.roomName == '일반 채팅방';
+      allow get: if isSignedIn() && presenceId.matches('.*_' + request.auth.uid);
+      allow list: if isSelf(resource.data.userId) || canReadRoom(resource.data.collectionName);
       allow create: if isSignedIn() && isValidPresence(request.resource.data, presenceId);
       allow update: if isSignedIn() && (isValidPresence(request.resource.data, presenceId) || isPresenceHeartbeat());
       allow delete: if isSignedIn() && (isSelf(resource.data.userId) || isStalePresence());

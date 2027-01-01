@@ -3,14 +3,15 @@ import { subscribeToRoomUsers } from '../../utils/chatService';
 import { useUserData } from '../../context';
 import './ChatRoomUsersModal.scss';
 
-const ChatRoomUsersModal = ({ isOpen, onClose, roomName, currentUser }) => {
-    const { getUserProfilePhoto } = useUserData();
+const ChatRoomUsersModal = ({ isOpen, onClose, room, currentUser }) => {
+    const { loadUsers, getUserProfilePhoto } = useUserData();
+    const roomKey = room?.roomKey;
     const [users, setUsers] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
     useEffect(() => {
-        if (!isOpen || !roomName) return;
+        if (!isOpen || !roomKey) return;
 
         setLoading(true);
         setError(null);
@@ -18,7 +19,7 @@ const ChatRoomUsersModal = ({ isOpen, onClose, roomName, currentUser }) => {
 
         // 채팅방 유저 목록을 실시간으로 구독
         const unsubscribe = subscribeToRoomUsers(
-            roomName,
+            roomKey,
             (activeUsers) => {
                 // 현재 사용자를 맨 위로 정렬하고 나머지는 이름순으로 정렬
                 const sortedUsers = activeUsers.sort((a, b) => {
@@ -44,7 +45,11 @@ const ChatRoomUsersModal = ({ isOpen, onClose, roomName, currentUser }) => {
                 unsubscribe();
             }
         };
-    }, [isOpen, roomName, currentUser?.id]);
+    }, [isOpen, roomKey, currentUser?.id]);
+
+    useEffect(() => {
+        loadUsers(users.map((user) => user.loginId ?? user.id));
+    }, [users, loadUsers]);
 
     // 모달 외부 클릭 시 닫기
     const handleOverlayClick = (e) => {
@@ -54,7 +59,7 @@ const ChatRoomUsersModal = ({ isOpen, onClose, roomName, currentUser }) => {
     };
 
     const UserProfilePhoto = (user) => {
-        return getUserProfilePhoto(user.id, user.nickName ?? user.name);
+        return getUserProfilePhoto(user.loginId ?? user.id, user.nickName ?? user.name);
     };
 
     // ESC 키로 모달 닫기
@@ -101,7 +106,7 @@ const ChatRoomUsersModal = ({ isOpen, onClose, roomName, currentUser }) => {
                 <div className='modal-header'>
                     <h3>
                         <span className='room-indicator'>👥</span>
-                        {roomName} 접속 유저
+                        {room?.name} 접속 유저
                     </h3>
                     <button className='close-button' onClick={onClose}>
                         ×

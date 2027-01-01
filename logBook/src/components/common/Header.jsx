@@ -5,12 +5,6 @@ import { useAuth, useUserData, useUI, useNotification } from '../../context';
 import UserInfoModal from '../chat/UserInfoModal';
 import ChangePasswordModal from './ChangePasswordModal';
 import FindAccountModal from './FindAccountModal';
-import {
-    initAuthChannel,
-    addAuthListener,
-    migrateLocalToSession,
-    sendAuthEvent,
-} from '../../utils/sessionSync';
 import './Header.scss';
 
 import SmartSearchDropdown from './SmartSearchDropdown';
@@ -20,7 +14,7 @@ import apiClient from '../../utils/apiClient';
 const Header = () => {
     const navigate = useNavigate();
     const { isChatPage, showLogin, toggleLogin } = useUI(); // 다크모드 상태 구독
-    const { getUserInfo, getUserProfilePhoto, userDataLoaded } = useUserData();
+    const { loadUsers, getUserInfo, getUserProfilePhoto } = useUserData();
     const { currentUser, isLogin, logout, effectiveRole, updateRoleInBackend } = useAuth();
     const { unreadCount } = useNotification();
     const [showMenu, setShowMenu] = useState(false);
@@ -48,6 +42,10 @@ const Header = () => {
         isLogin && currentUser ? getUserInfo(currentUser.id, currentUser.nickName) : null;
     const currentUserProfilePhoto =
         isLogin && currentUser ? getUserProfilePhoto(currentUser.id, currentUser.nickName) : null;
+
+    useEffect(() => {
+        if (isLogin && currentUser?.id) loadUsers([currentUser.id]);
+    }, [isLogin, currentUser?.id, loadUsers]);
 
     const toggleMenu = () => setShowMenu((s) => !s);
     const toggleSearch = () => {

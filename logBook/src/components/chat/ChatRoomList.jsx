@@ -1,6 +1,7 @@
 import { Swiper, SwiperSlide } from 'swiper/react';
 import { EffectCoverflow, Navigation } from 'swiper/modules';
 import { useChat, useAuth } from '../../context';
+import { GUEST_ROOM_KEY } from '../../utils/chatService';
 import { useCallback, useMemo } from 'react';
 import 'swiper/css/effect-coverflow';
 import 'swiper/css/navigation';
@@ -12,8 +13,8 @@ const ChatRoomList = ({ onCreateRoom, onEditRoom, onPasswordModal }) => {
 
     // 특정 채팅방의 실제 접속 유저수 가져오기 - 메모이제이션
     const getRoomUserCount = useCallback(
-        (roomName) => {
-            const users = roomUsers[roomName] || [];
+        (roomKey) => {
+            const users = roomUsers[roomKey] || [];
             return users.length;
         },
         [roomUsers]
@@ -21,7 +22,9 @@ const ChatRoomList = ({ onCreateRoom, onEditRoom, onPasswordModal }) => {
 
     // 표시할 채팅방 목록 메모이제이션
     const displayRooms = useMemo(() => {
-        return isLogin ? chatRoomList : chatRoomList.filter((room) => room.name === '일반 채팅방');
+        return isLogin
+            ? chatRoomList
+            : chatRoomList.filter((room) => room.roomKey === GUEST_ROOM_KEY);
     }, [isLogin, chatRoomList]);
 
     // 채팅방 클릭 핸들러 - 메모이제이션
@@ -132,7 +135,10 @@ const ChatRoomList = ({ onCreateRoom, onEditRoom, onPasswordModal }) => {
                             <div className='room-name'>{room.name}</div>
                             <div className='room-info'>
                                 <span className='room-users'>
-                                    {getRoomUserCount(room.name)}/{room.capacity}
+                                    {/* 접속자는 현재 들어가 있는 방만 구독하므로 나머지는 정원만 표시 */}
+                                    {currentChatRoom?.id === room.id
+                                        ? `${getRoomUserCount(room.roomKey)}/${room.capacity}`
+                                        : `정원 ${room.capacity}`}
                                 </span>
                                 {room.isPrivate && (
                                     <span className='room-private' title='비공개 채팅방'>

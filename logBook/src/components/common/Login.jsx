@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import './Login.scss';
-import { loginClient } from '../../utils/auth';
 import { useAuth } from '../../context';
 import apiClient from '../../utils/apiClient';
 
@@ -67,7 +66,7 @@ const Login = ({ onClose = () => {}, onFindAccount = () => {} }) => {
                 };
 
                 // 로그인 처리 (Context + LocalStorage 저장)
-                login(payload, true);
+                login(payload);
                 onClose();
                 navigate(`/blog?userId=${user.loginId}`);
             } else {
@@ -77,6 +76,8 @@ const Login = ({ onClose = () => {}, onFindAccount = () => {} }) => {
             console.error(err);
             if (err.response && err.response.status === 401) {
                 setError('아이디 또는 비밀번호가 일치하지 않습니다.');
+            } else if (err.response?.status === 403) {
+                setError(err.response.data.message); // 정지된 계정 안내
             } else {
                 setError('로그인 중 문제가 발생했습니다.');
             }

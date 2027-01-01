@@ -1,21 +1,57 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
 import apiClient from '../../utils/apiClient';
 import './UserInfoModal.scss';
 
 const UserInfoModal = ({ isOpen, onClose, userInfo, currentUserId, isOwnProfile = false }) => {
+    const { currentUser } = useAuth();
     const [isFollowing, setIsFollowing] = useState(false);
+    const [isFollowPending, setIsFollowPending] = useState(false);
     const [showReportModal, setShowReportModal] = useState(false);
     const [reportReason, setReportReason] = useState('');
     const [reportDescription, setReportDescription] = useState('');
 
+    const targetUserId = userInfo?.id;
+    const isSelf = isOwnProfile || (currentUser && currentUser.id === targetUserId);
+
+    // 팔로우 상태 조회 (로그인 + 타인일 때만)
+    useEffect(() => {
+        setIsFollowing(false);
+        if (!isOpen || !currentUser || !targetUserId || isSelf) return;
+        let ignore = false;
+        apiClient
+            .get(`/users/${targetUserId}/follow/status`)
+            .then(({ data }) => {
+                if (!ignore) setIsFollowing(data?.following ?? false);
+            })
+            .catch((err) => console.error('팔로우 상태 조회 실패:', err));
+        return () => {
+            ignore = true;
+        };
+    }, [isOpen, currentUser, targetUserId, isSelf]);
+
     if (!isOpen || !userInfo) return null;
 
     // 팔로우/언팔로우 처리
-    const handleFollowToggle = () => {
-        setIsFollowing(!isFollowing);
-        // TODO: 실제 팔로우 API 호출
-        console.log(isFollowing ? '언팔로우' : '팔로우', userInfo.userId);
+    const handleFollowToggle = async () => {
+        if (!currentUser) {
+            alert('로그인이 필요합니다.');
+            return;
+        }
+        setIsFollowPending(true);
+        try {
+            if (isFollowing) {
+                await apiClient.delete(`/users/${targetUserId}/follow`);
+            } else {
+                await apiClient.post(`/users/${targetUserId}/follow`);
+            }
+            setIsFollowing(!isFollowing);
+        } catch (err) {
+            alert(err?.response?.data?.message || '처리 중 오류가 발생했습니다.');
+        } finally {
+            setIsFollowPending(false);
+        }
     };
 
     // 신고 모달 열기
@@ -106,17 +142,20 @@ const UserInfoModal = ({ isOpen, onClose, userInfo, currentUserId, isOwnProfile 
                                 {userInfo.introduction && (
                                     <p className='user-introduction'>{userInfo.introduction}</p>
                                 )}
-                                <div className='user-dates'>
-                                    <span className='join-date'>가입일: {userInfo.createdAt}</span>
-                                </div>
+                                {userInfo.createdAt && (
+                                    <div className='user-dates'>
+                                        <span className='join-date'>가입일: {userInfo.createdAt}</span>
+                                    </div>
+                                )}
                             </div>
                         </div>
 
-                        {!isOwnProfile && (
+                        {!isSelf && (
                             <div className='action-buttons'>
                                 <button
                                     className={`follow-button ${isFollowing ? 'following' : ''}`}
                                     onClick={handleFollowToggle}
+                                    disabled={isFollowPending}
                                 >
                                     {isFollowing ? '언팔로우' : '팔로우'}
                                 </button>
@@ -125,7 +164,7 @@ const UserInfoModal = ({ isOpen, onClose, userInfo, currentUserId, isOwnProfile 
                                 </button>
                             </div>
                         )}
-                        {!isOwnProfile && (
+                        {!isSelf && (
                             <div className='blog-link-area'>
                                 <Link
                                     to={`/blog?userId=${userInfo.userId}`}

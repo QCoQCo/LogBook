@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { useBlog } from '../../context';
-import { getCurrentUserId } from '../../utils/auth';
+import { getCurrentUserId } from '../../utils/authStorage';
 
 import BlogModalPostListItem from './BlogModalPostListItem';
 

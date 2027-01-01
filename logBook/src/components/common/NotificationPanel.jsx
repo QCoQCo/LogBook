@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useNotification, useUserData } from '../../context';
 import './NotificationPanel.scss';
@@ -23,7 +24,14 @@ const formatTime = (dateStr) => {
 const NotificationPanel = ({ onClose }) => {
     const navigate = useNavigate();
     const { notifications, unreadCount, loading, markAsRead, markAllAsRead } = useNotification();
-    const { getUserInfo } = useUserData();
+    const { loadUsers, getUserInfo } = useUserData();
+
+    // 팔로우 알림을 누르면 상대 블로그로 이동하므로 loginId를 미리 조회
+    useEffect(() => {
+        loadUsers(
+            notifications.filter((n) => n.type === 'FOLLOW' && n.relatedId).map((n) => n.relatedId)
+        );
+    }, [notifications, loadUsers]);
 
     const handleItemClick = (n) => {
         if (!n.readAt) markAsRead(n.id);

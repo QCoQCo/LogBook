@@ -2,7 +2,7 @@ import { useBlog, useAuth, useUserData } from '../../context';
 import { useEffect, useRef, useState } from 'react';
 import apiClient from '../../utils/apiClient';
 import UserInfoModal from '../chat/UserInfoModal';
-import { getCurrentUserId } from '../../utils/auth';
+import { getCurrentUserId } from '../../utils/authStorage';
 
 const BlogUserInfo = ({ blogOwnerData, isOwnBlog, onUpdate }) => {
     const [introText, setIntroText] = useState('');

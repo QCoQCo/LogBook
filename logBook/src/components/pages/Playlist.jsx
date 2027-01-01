@@ -22,7 +22,7 @@ const Playlist = () => {
         updatePlaylistTitle: ctxUpdatePlaylistTitle,
         findUserIdByPlayId,
     } = usePlaylist();
-    const { userData } = useUserData();
+    const { loadUsers, getUserInfo } = useUserData();
 
     const linkInputRef = useRef(null);
     const { playId } = useParams();
@@ -105,6 +105,13 @@ const Playlist = () => {
     }, [playlistItem?.title, isEditingTitle]);
 
     const ownerId = playlistItem?.userId || playlistItem?.ownerId;
+
+    // 블로그 링크용 소유자 loginId 조회 (플레이리스트에 없을 때)
+    useEffect(() => {
+        if (playlistItem?.userId && !playlistItem.ownerLoginId) {
+            loadUsers([Number(playlistItem.userId)]);
+        }
+    }, [playlistItem?.userId, playlistItem?.ownerLoginId, loadUsers]);
     const isOwner = Boolean(ownerId && userId && String(ownerId) === String(userId));
 
     const layout = songs?.map((item, idx) => ({
@@ -423,9 +430,7 @@ const Playlist = () => {
                         <Link
                             to={`/blog?userId=${encodeURIComponent(
                                 playlistItem?.ownerLoginId ||
-                                    userData.find(
-                                        (u) => String(u.id) === String(playlistItem?.userId),
-                                    )?.userId ||
+                                    getUserInfo(Number(playlistItem?.userId))?.userId ||
                                     (isOwner ? currentUser?.loginId : '') ||
                                     '',
                             )}`}

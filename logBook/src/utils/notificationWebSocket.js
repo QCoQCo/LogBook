@@ -1,18 +1,7 @@
 import { Client } from '@stomp/stompjs';
 import SockJS from 'sockjs-client';
-
-const getToken = () => {
-    try {
-        const raw =
-            localStorage.getItem('logbook_current_user') ||
-            sessionStorage.getItem('logbook_current_user');
-        if (!raw) return null;
-        const user = JSON.parse(raw);
-        return user?.token ?? null;
-    } catch {
-        return null;
-    }
-};
+import { getAccessToken } from './apiClient';
+import { getStoredUser } from './authStorage';
 
 const getWsUrl = () => {
     const base = import.meta.env.DEV
@@ -30,16 +19,20 @@ const getWsUrl = () => {
  * @returns {function} disconnect 함수 (연결 해제용)
  */
 export const connectNotificationWebSocket = (onNotification, onConnect, onDisconnect) => {
-    const token = getToken();
-    if (!token) {
+    if (!getStoredUser()?.token) {
         onDisconnect?.();
         return () => {};
     }
 
     const client = new Client({
         webSocketFactory: () => new SockJS(getWsUrl()),
-        connectHeaders: {
-            Authorization: `Bearer ${token}`,
+        // 재연결할 때도 갱신된 토큰을 쓰도록 연결 직전에 읽음
+        beforeConnect: async () => {
+            try {
+                client.connectHeaders = { Authorization: `Bearer ${await getAccessToken()}` };
+            } catch {
+                client.connectHeaders = {};
+            }
         },
         reconnectDelay: 3000,
         heartbeatIncoming: 4000,

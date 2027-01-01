@@ -9,7 +9,7 @@ import { CommentContainer } from '../post/comment';
 const PostDetail = () => {
     const navigate = useNavigate();
 
-    const { userData } = useUserData();
+    const { loadUsers, getUserInfo } = useUserData();
     const { currentUser } = useAuth();
 
     const [searchParam] = useSearchParams();
@@ -38,12 +38,14 @@ const PostDetail = () => {
 
     // userData 로드 시 postOwner에 profilePhoto 반영 (userData 의존성 제거로 중복 fetch 방지)
     useEffect(() => {
-        if (!postOwner || !Array.isArray(userData) || userData.length === 0) return;
-        const ownerFromUserData = userData.find((u) => String(u.id) === String(postOwner.id));
+        if (!postOwner) return;
+        const ownerId = Number(postOwner.id);
+        loadUsers([ownerId]);
+        const ownerFromUserData = getUserInfo(ownerId);
         if (ownerFromUserData?.profilePhoto && !postOwner.profilePhoto) {
             setPostOwner((prev) => ({ ...prev, profilePhoto: ownerFromUserData.profilePhoto }));
         }
-    }, [userData, postOwner?.id]);
+    }, [loadUsers, getUserInfo, postOwner?.id]);
 
     // currentUser 로드 시점에 isOwnPost 재계산 (본인 글일 때 팔로우 버튼 숨김)
     useEffect(() => {

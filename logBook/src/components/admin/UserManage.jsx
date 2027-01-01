@@ -112,6 +112,18 @@ const UserManage = () => {
         }
     };
 
+    const handleUnsuspend = async (row) => {
+        try {
+            await apiClient.delete(`/admin/users/${row.id}/suspension`);
+            handleEditClose();
+            await fetchUsers();
+        } catch (err) {
+            alert(err?.response?.data?.message || '정지 해제에 실패했습니다.');
+        }
+    };
+
+    const isSuspended = editUser?.suspendedUntil && new Date(editUser.suspendedUntil) > new Date();
+
     return (
         <section className='admin-page__content'>
             <h2>유저관리</h2>
@@ -133,6 +145,18 @@ const UserManage = () => {
             >
                 <div className='admin-modal__user-info'>
                     <p className='admin-modal__user'>로그인ID: {editUser?.loginId}</p>
+                    {isSuspended && (
+                        <p className='admin-modal__user'>
+                            정지 기간: {new Date(editUser.suspendedUntil).toLocaleString('ko-KR')}까지{' '}
+                            <button
+                                type='button'
+                                onClick={() => handleUnsuspend(editUser)}
+                                className='admin-modal__btn'
+                            >
+                                정지 해제
+                            </button>
+                        </p>
+                    )}
                 </div>
                 <form onSubmit={handleEditSubmit}>
                     <label className='admin-modal__label'>

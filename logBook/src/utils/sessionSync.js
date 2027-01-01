@@ -1,30 +1,7 @@
-// Utilities to migrate localStorage current-user into sessionStorage
-// and to synchronize login/logout across tabs using BroadcastChannel
+// Utilities to synchronize login/logout across tabs using BroadcastChannel
 // with a localStorage fallback.
 
 let bc = null;
-
-export function migrateLocalToSession() {
-    try {
-        const sessionRaw = sessionStorage.getItem('logbook_current_user');
-        if (!sessionRaw) {
-            const raw = localStorage.getItem('logbook_current_user');
-            if (raw) {
-                sessionStorage.setItem('logbook_current_user', raw);
-                // remove from localStorage to avoid stale long-term storage
-                try {
-                    localStorage.removeItem('logbook_current_user');
-                } catch (e) {
-                    // ignore
-                }
-                return true;
-            }
-        }
-    } catch (e) {
-        // ignore
-    }
-    return false;
-}
 
 export function initAuthChannel() {
     try {

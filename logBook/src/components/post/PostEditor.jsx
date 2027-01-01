@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from 'react';
 import { usePost } from '../../context';
 import PostToolBar from './PostToolbar';
 import PostEditorModal from './PostEditorModal';
-import { getCurrentUserId } from '../../utils/auth';
+import { getCurrentUserId } from '../../utils/authStorage';
 
 const PostEditor = ({ isEdit }) => {
     // useContext

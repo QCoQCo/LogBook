@@ -38,7 +38,6 @@ export const LinkGridContent = ({ element }) => {
                 );
             })
             .catch((err) => {
-                console.log(err);
                 // 요청 취소는 무시
                 if (axios.isCancel(err)) return;
 

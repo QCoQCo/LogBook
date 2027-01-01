@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useChat, useUserData } from '../../context';
 import UserInfoModal from './UserInfoModal';
 
@@ -110,9 +110,14 @@ const ChatMessage = ({
     currentTrack,
     isPopupOpen,
 }) => {
-    const { getUserProfilePhoto, getUserInfo, userDataLoaded, userDataLoading } = useUserData();
+    const { loadUsers, getUserProfilePhoto, getUserInfo } = useUserData();
     const [selectedUser, setSelectedUser] = useState(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
+
+    // 메시지 작성자들의 프로필 조회
+    useEffect(() => {
+        loadUsers(messages.map((message) => message.loginId ?? message.userId));
+    }, [messages, loadUsers]);
 
     // 프로필 클릭 핸들러 - loginId(문자열)로 UserDataContext 조회 (DB id가 아닌 loginId 사용)
     const handleProfileClick = useCallback(

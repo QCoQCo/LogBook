@@ -90,7 +90,7 @@ const ChatPage = () => {
             const handleLogout = async () => {
                 try {
                     // 이전 사용자 ID로 모든 채팅방에서 퇴장 처리
-                    await leaveRoom(currentChatRoom?.name, prevUserIdRef.current);
+                    await leaveRoom(currentChatRoom?.roomKey, prevUserIdRef.current);
                     // console.log('로그아웃 감지: 채팅방에서 퇴장 처리 완료');
                 } catch (error) {
                     console.error('로그아웃 시 채팅방 퇴장 처리 오류:', error);
@@ -101,7 +101,7 @@ const ChatPage = () => {
 
             handleLogout();
         }
-    }, [isLogin, currentChatRoom?.name, leaveRoom]);
+    }, [isLogin, currentChatRoom?.roomKey, leaveRoom]);
 
     // ChatPage 진입 시 다크모드 활성화
     useEffect(() => {
@@ -155,9 +155,9 @@ const ChatPage = () => {
 
         // 이전 채팅방 퇴장 처리
         const handlePreviousRoomLeave = async () => {
-            if (prevChatRoom && currentChatRoom.name !== prevChatRoom.name) {
+            if (prevChatRoom && currentChatRoom.roomKey !== prevChatRoom.roomKey) {
                 try {
-                    await leaveRoom(prevChatRoom.name, user.id);
+                    await leaveRoom(prevChatRoom.roomKey, user.id);
                 } catch (error) {
                     console.error('이전 채팅방 퇴장 오류:', error);
                 }
@@ -166,31 +166,31 @@ const ChatPage = () => {
 
         // 현재 채팅방 입장 처리
         const handleCurrentRoomJoin = () => {
-            joinRoom(currentChatRoom.name, user.id, user.nickName, user.sessionId, user.loginId);
-            setupPresenceHeartbeat(currentChatRoom.name, user.id);
+            joinRoom(currentChatRoom.roomKey, user.id, user.nickName, user.sessionId, user.loginId);
+            setupPresenceHeartbeat(currentChatRoom.roomKey, user.id);
         };
 
         // 이벤트 핸들러들을 메모이제이션
         const eventHandlers = {
             beforeUnload: () => {
                 try {
-                    updateUserOnlineStatus(currentChatRoom.name, user.id, false);
-                    leaveRoom(currentChatRoom.name, user.id);
+                    updateUserOnlineStatus(currentChatRoom.roomKey, user.id, false);
+                    leaveRoom(currentChatRoom.roomKey, user.id);
                 } catch (error) {
                     console.error('페이지 종료 시 퇴장 처리 오류:', error);
                 }
             },
-            pageHide: () => leaveRoom(currentChatRoom.name, user.id),
-            unload: () => leaveRoom(currentChatRoom.name, user.id),
+            pageHide: () => leaveRoom(currentChatRoom.roomKey, user.id),
+            unload: () => leaveRoom(currentChatRoom.roomKey, user.id),
             visibilityChange: async () => {
                 const isVisible = document.visibilityState === 'visible';
                 try {
                     // 탭이 숨겨지면 오프라인으로, 보이면 온라인으로 처리
-                    await updateUserOnlineStatus(currentChatRoom.name, user.id, isVisible);
+                    await updateUserOnlineStatus(currentChatRoom.roomKey, user.id, isVisible);
 
                     // 탭이 다시 보일 때 heartbeat 재시작
                     if (isVisible) {
-                        setupPresenceHeartbeat(currentChatRoom.name, user.id);
+                        setupPresenceHeartbeat(currentChatRoom.roomKey, user.id);
                     }
                 } catch (error) {
                     console.error('온라인 상태 업데이트 오류:', error);
@@ -204,7 +204,7 @@ const ChatPage = () => {
             const prevUserId = prevUserIdRef.current;
             if (prevUserId && prevUserId !== user.id) {
                 try {
-                    await leaveRoom(currentChatRoom.name, prevUserId);
+                    await leaveRoom(currentChatRoom.roomKey, prevUserId);
                 } catch (error) {
                     console.error('이전 사용자 presence 정리 오류:', error);
                 }
@@ -232,11 +232,11 @@ const ChatPage = () => {
             document.removeEventListener('visibilitychange', eventHandlers.visibilityChange);
         };
     }, [
-        currentChatRoom?.name,
+        currentChatRoom?.roomKey,
         chatState.currentUser.id,
         chatState.currentUser.nickName,
         chatState.currentUser.sessionId,
-        prevChatRoom?.name,
+        prevChatRoom?.roomKey,
         // 함수들은 useCallback으로 메모이제이션되어 있으므로 안전하게 제거 가능
     ]);
 
@@ -536,7 +536,7 @@ const ChatPage = () => {
             <Chat.ChatRoomUsersModal
                 isOpen={isUsersModalOpen}
                 onClose={usersModalHandlers.close}
-                roomName={currentChatRoom?.name}
+                room={currentChatRoom}
                 currentUser={chatState.currentUser}
             />
 

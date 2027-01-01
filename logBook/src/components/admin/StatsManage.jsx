@@ -15,7 +15,6 @@ const StatsManage = () => {
         chatroomCount: 0,
         postsByTag: [],
         postsByUser: [],
-        chatRooms: [],
     });
 
     const fetchStats = useCallback(async () => {
@@ -30,7 +29,6 @@ const StatsManage = () => {
                 chatroomCount: data.chatroomCount ?? 0,
                 postsByTag: Array.isArray(data.postsByTag) ? data.postsByTag : [],
                 postsByUser: Array.isArray(data.postsByUser) ? data.postsByUser : [],
-                chatRooms: Array.isArray(data.chatRooms) ? data.chatRooms : [],
             });
         } catch (err) {
             setError(err?.response?.data?.message || '통계를 불러오는데 실패했습니다.');
@@ -55,12 +53,6 @@ const StatsManage = () => {
         fill: COLORS[i % COLORS.length],
     }));
 
-    const chatRoomsData = stats.chatRooms.map((r, i) => ({
-        name: (r.name || '채팅방').slice(0, 12),
-        count: r.currentUsers ?? 0,
-        fill: COLORS[i % COLORS.length],
-    }));
-
     if (loading) {
         return (
             <section className='admin-page__content stats-manage'>
@@ -82,7 +74,7 @@ const StatsManage = () => {
     return (
         <section className='admin-page__content stats-manage'>
             <h2>통계</h2>
-            <p>게시글 수, 태그별 게시글, 유저별 작성 글, 채팅방별 현황</p>
+            <p>게시글 수, 태그별 게시글, 유저별 작성 글</p>
 
             <div className='stats-manage__cards'>
                 <div className='stats-manage__card'>
@@ -104,7 +96,7 @@ const StatsManage = () => {
             </div>
 
             <div className='stats-manage__charts'>
-                <div className='stats-manage__charts-row stats-manage__charts-row--tag-chat'>
+                <div className='stats-manage__charts-row stats-manage__charts-row--tag'>
                     <div className='stats-manage__chart-box stats-manage__chart-box--tag'>
                         <h3 className='stats-manage__chart-title'>태그별 게시글 수</h3>
                         {postsByTagData.length > 0 ? (
@@ -130,27 +122,6 @@ const StatsManage = () => {
                             </div>
                         ) : (
                             <p className='stats-manage__empty'>데이터가 없습니다.</p>
-                        )}
-                    </div>
-                    <div className='stats-manage__chart-box stats-manage__chart-box--chat'>
-                        <h3 className='stats-manage__chart-title'>채팅방별 참여자 수 (현재 접속)</h3>
-                        {chatRoomsData.length > 0 ? (
-                            <div className='stats-manage__chart-inner' style={{ width: '100%', height: 280 }}>
-                                <ResponsiveContainer width='100%' height='100%'>
-                                    <BarChart
-                                        data={chatRoomsData}
-                                        margin={{ top: 20, right: 20, left: 20, bottom: 20 }}
-                                    >
-                                        <CartesianGrid strokeDasharray='3 3' stroke='#eee' />
-                                        <XAxis dataKey='name' tick={{ fontSize: 11 }} />
-                                        <YAxis tick={{ fontSize: 11 }} />
-                                        <Tooltip formatter={(value) => [value, '명']} />
-                                        <Bar dataKey='count' fill='#6b7280' radius={[4, 4, 0, 0]} />
-                                    </BarChart>
-                                </ResponsiveContainer>
-                            </div>
-                        ) : (
-                            <p className='stats-manage__empty'>채팅방이 없습니다.</p>
                         )}
                     </div>
                 </div>

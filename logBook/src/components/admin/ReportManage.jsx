@@ -110,8 +110,7 @@ const ReportManage = () => {
 
         setActionLoadingId(selectedReport.id);
         try {
-            // TODO: 처리 방식에 따른 실제 액션 (경고, 정지, 삭제)
-            // 현재는 신고 상태만 PROCESSED로 변경
+            // 일시정지·계정삭제는 서버가 신고 대상 계정에 바로 적용
             await apiClient.patch(`/admin/reports/${selectedReport.id}`, { 
                 status: 'PROCESSED',
                 processType,

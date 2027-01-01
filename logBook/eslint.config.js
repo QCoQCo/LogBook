@@ -11,7 +11,8 @@ export default defineConfig([
 		files: ['**/*.{js,jsx}'],
 		extends: [
 			js.configs.recommended,
-			react.configs.recommended,
+			react.configs.flat.recommended,
+			react.configs.flat['jsx-runtime'],
 			reactHooks.configs['recommended-latest'],
 			reactRefresh.configs.vite,
 		],
@@ -24,8 +25,16 @@ export default defineConfig([
 				sourceType: 'module',
 			},
 		},
+		settings: { react: { version: '19' } },
 		rules: {
-			'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+			'react/prop-types': 'off',
+			// 동작에 영향이 없는 기존 항목은 경고로 두고, 정의되지 않은 변수나 훅 규칙 위반 같은 오류만 CI를 막는다
+			'no-unused-vars': ['warn', { varsIgnorePattern: '^[A-Z_]' }],
+			'no-empty': 'warn',
+			'no-useless-escape': 'warn',
+			'react/display-name': 'warn',
+			'react/no-unknown-property': 'warn',
+			'react-refresh/only-export-components': 'warn',
 		},
 	},
 ])

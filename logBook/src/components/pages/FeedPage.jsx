@@ -403,10 +403,10 @@ const FeedPage = () => {
         const rect = containerRef.current?.getBoundingClientRect() || { left: 0, top: 0 };
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
-        const colWidth = (containerWidth - MARGIN_X * (cols - 1)) / cols;
+        const colWidth = (containerWidth - FEED_CONFIG.MARGIN_X * (cols - 1)) / cols;
         const rowH = Math.max(120, Math.floor(containerWidth / cols));
-        const gx = Math.max(0, Math.min(cols - 1, Math.floor(px / (colWidth + MARGIN_X))));
-        const gy = Math.max(0, Math.floor(py / (rowH + MARGIN_Y)));
+        const gx = Math.max(0, Math.min(cols - 1, Math.floor(px / (colWidth + FEED_CONFIG.MARGIN_X))));
+        const gy = Math.max(0, Math.floor(py / (rowH + FEED_CONFIG.MARGIN_Y)));
 
         const id = `snippet-${Date.now()}`;
         const layoutItem = {
