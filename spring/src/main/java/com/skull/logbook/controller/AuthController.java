@@ -4,6 +4,7 @@ import com.skull.logbook.dto.SignupRequestDto;
 import com.skull.logbook.entity.User;
 import com.skull.logbook.repository.UserRepository;
 import com.skull.logbook.service.BlogService;
+import com.skull.logbook.service.AuthSessionService;
 import com.skull.logbook.service.UserService;
 import com.skull.logbook.security.PrincipalDetails;
 import com.skull.logbook.security.RefreshTokenCookieFactory;
@@ -23,6 +24,7 @@ import java.util.Map;
 public class AuthController {
 
     private final UserService userService;
+    private final AuthSessionService authSessionService;
     private final UserRepository userRepository;
     private final BlogService blogService;
     private final com.skull.logbook.service.MailService mailService;
@@ -115,7 +117,7 @@ public class AuthController {
     @PostMapping("/logout")
     public ResponseEntity<?> logout(@CookieValue(name = "refreshToken", required = false) String refreshToken) {
         if (refreshToken != null) {
-            userService.logout(refreshToken);
+            authSessionService.revoke(refreshToken);
         }
 
         // 쿠키 삭제 (수명을 0으로 설정)
@@ -131,9 +133,13 @@ public class AuthController {
             return ResponseEntity.status(401).body(Map.of("message", "리프레시 토큰이 없습니다."));
         }
         try {
-            // [수정] UUID 기반 세션을 처리하는 refreshToken 메서드를 호출하도록 변경
-            String newAccessToken = userService.refreshToken(refreshToken);
-            return ResponseEntity.ok(Map.of("token", newAccessToken));
+            AuthSessionService.RefreshResult result = authSessionService.refresh(refreshToken);
+            ResponseEntity.BodyBuilder response = ResponseEntity.ok();
+            if (result.refreshToken() != null) {
+                response.header(org.springframework.http.HttpHeaders.SET_COOKIE,
+                        refreshTokenCookieFactory.create(result.refreshToken()).toString());
+            }
+            return response.body(Map.of("token", result.accessToken()));
         } catch (IllegalArgumentException e) {
             log.info("Refresh 실패: {}", e.getMessage());
             return ResponseEntity.status(401).body(Map.of("message", "토큰 갱신 실패: " + e.getMessage()));
@@ -148,16 +154,12 @@ public class AuthController {
         if (principal == null) {
             return ResponseEntity.status(401).body(Map.of("message", "로그인이 필요합니다."));
         }
-        try {
-            Long userId = principal.getId();
-            String oldPassword = request.get("oldPassword");
-            String newPassword = request.get("newPassword");
+        Long userId = principal.getId();
+        String oldPassword = request.get("oldPassword");
+        String newPassword = request.get("newPassword");
 
-            userService.changePassword(userId, oldPassword, newPassword);
-            return ResponseEntity.ok(Map.of("message", "비밀번호가 성공적으로 변경되었습니다."));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
+        userService.changePassword(userId, oldPassword, newPassword);
+        return ResponseEntity.ok(Map.of("message", "비밀번호가 성공적으로 변경되었습니다."));
     }
 
     @PostMapping("/find-id")

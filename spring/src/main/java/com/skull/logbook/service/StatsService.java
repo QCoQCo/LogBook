@@ -1,6 +1,5 @@
 package com.skull.logbook.service;
 
-import com.skull.logbook.entity.ChatRoom;
 import com.skull.logbook.repository.ChatRoomRepository;
 import com.skull.logbook.repository.PostRepository;
 import com.skull.logbook.repository.PostTagRepository;
@@ -63,24 +62,13 @@ public class StatsService {
                 })
                 .collect(Collectors.toList());
 
-        List<ChatRoom> chatRooms = chatRoomRepository.findAllByOrderByIdAsc();
-        List<Map<String, Object>> chatRoomsStats = chatRooms.stream()
-                .map(r -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("name", r.getName());
-                    m.put("currentUsers", r.getCurrentUsers() != null ? r.getCurrentUsers() : 0);
-                    return m;
-                })
-                .collect(Collectors.toList());
-
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("totalPosts", totalPosts);
         result.put("userCount", userCount);
         result.put("reportCount", reportCount);
-        result.put("chatroomCount", chatRooms.size());
+        result.put("chatroomCount", chatRoomRepository.count());
         result.put("postsByTag", postsByTag);
         result.put("postsByUser", postsByUser);
-        result.put("chatRooms", chatRoomsStats);
         return result;
     }
 }

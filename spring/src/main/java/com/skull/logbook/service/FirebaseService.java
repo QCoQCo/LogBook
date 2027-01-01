@@ -44,9 +44,9 @@ public class FirebaseService {
     private static final String MEMBERS_COLLECTION = "members";
     private static final String PRESENCE_COLLECTION = "presence";
 
-    // 프론트 chatService.js의 sanitizeRoomName과 같은 규칙이어야 함
-    private static final Pattern ROOM_NAME_UNSAFE = Pattern.compile("[^a-zA-Z0-9가-힣\\s]", Pattern.UNICODE_CHARACTER_CLASS);
-    private static final Pattern ROOM_NAME_SPACES = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+    // 프론트 chatService.js의 sanitizeRoomKey와 같은 규칙이어야 함
+    private static final Pattern ROOM_KEY_UNSAFE = Pattern.compile("[^a-zA-Z0-9가-힣\\s]", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final Pattern ROOM_KEY_SPACES = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
 
     private final ServiceAccountCredentials credentials;
     private final RestClient restClient;
@@ -80,10 +80,10 @@ public class FirebaseService {
         return credentials != null;
     }
 
-    /** 채팅방 이름에 대응하는 Firestore 메시지 컬렉션 이름 */
-    public static String collectionName(String roomName) {
-        String sanitized = ROOM_NAME_UNSAFE.matcher(roomName).replaceAll("");
-        sanitized = ROOM_NAME_SPACES.matcher(sanitized).replaceAll("_").toLowerCase(Locale.ROOT);
+    /** 채팅방 키에 대응하는 Firestore 메시지 컬렉션 이름 */
+    public static String collectionName(String roomKey) {
+        String sanitized = ROOM_KEY_UNSAFE.matcher(roomKey).replaceAll("");
+        sanitized = ROOM_KEY_SPACES.matcher(sanitized).replaceAll("_").toLowerCase(Locale.ROOT);
         return "chatroom_" + sanitized + "_messages";
     }
 
@@ -132,14 +132,14 @@ public class FirebaseService {
     }
 
     /** 채팅방의 메시지, 접속자, 접근 정보를 모두 삭제 */
-    public void deleteRoomData(String roomName, String collectionName) {
+    public void deleteRoomData(String roomKey, String collectionName) {
         requireEnabled();
         // 접근 정보를 먼저 지워 삭제 도중 새 메시지가 들어오지 못하게 함
         List<String> paths = new ArrayList<>(listDocumentPaths(membersPath(collectionName)));
         paths.add(accessPath(collectionName));
         deleteDocuments(paths);
         deleteDocuments(listDocumentPaths(documentsRoot() + "/" + collectionName));
-        deleteDocuments(findPresencePaths(roomName));
+        deleteDocuments(findPresencePaths(roomKey));
     }
 
     private void deleteDocuments(List<String> paths) {
@@ -182,13 +182,14 @@ public class FirebaseService {
         return paths;
     }
 
-    private List<String> findPresencePaths(String roomName) {
+    // presence 문서의 roomName 필드에는 방 키가 들어 있음 (규칙과 기존 문서 때문에 필드 이름은 유지)
+    private List<String> findPresencePaths(String roomKey) {
         Map<String, Object> query = Map.of("structuredQuery", Map.of(
                 "from", List.of(Map.of("collectionId", PRESENCE_COLLECTION)),
                 "where", Map.of("fieldFilter", Map.of(
                         "field", Map.of("fieldPath", "roomName"),
                         "op", "EQUAL",
-                        "value", Map.of("stringValue", roomName))),
+                        "value", Map.of("stringValue", roomKey))),
                 "select", Map.of("fields", List.of(Map.of("fieldPath", "__name__")))));
 
         List<?> results = restClient.post()

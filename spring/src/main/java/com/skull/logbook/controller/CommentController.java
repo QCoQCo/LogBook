@@ -4,6 +4,7 @@ import com.skull.logbook.dto.CommentRequestDto;
 import com.skull.logbook.entity.Comment;
 import com.skull.logbook.security.PrincipalDetails;
 import com.skull.logbook.service.CommentService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -19,7 +20,7 @@ public class CommentController {
     @PostMapping("/{postId}")
     public ResponseEntity<Long> addComment(
             @PathVariable Long postId,
-            @RequestBody CommentRequestDto comment,
+            @Valid @RequestBody CommentRequestDto comment,
             @AuthenticationPrincipal PrincipalDetails principalDetails
     ) {
         Long commentId = commentService.insertComment(postId, comment, principalDetails.getId());
@@ -32,7 +33,7 @@ public class CommentController {
     @PreAuthorize("@commentSecurity.isOwner(#commentId, principal.id)")
     public ResponseEntity<Void> updateComment(
             @PathVariable Long commentId,
-            @RequestBody CommentRequestDto requestDto
+            @Valid @RequestBody CommentRequestDto requestDto
     ) {
         commentService.updateComment(commentId, requestDto.getContent());
         return ResponseEntity.ok().build();

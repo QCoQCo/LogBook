@@ -19,8 +19,13 @@ public class ChatRoom extends BaseUpdatedEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** 화면에 보이는 이름. 바뀔 수 있으므로 저장 위치를 정하는 데 쓰지 않는다. */
     @Column(nullable = false)
     private String name;
+
+    /** Firestore 저장 위치를 정하는 고정 키. 한 번 정해지면 바꾸지 않는다. */
+    @Column
+    private String roomKey;
 
     @Column(nullable = false)
     private String admin;
@@ -39,6 +44,7 @@ public class ChatRoom extends BaseUpdatedEntity {
     @Column(nullable = false)
     private Integer capacity;
 
+    /** 실제 접속자는 Firestore presence에 있어 사용하지 않음. DB 열이 NOT NULL이라 0으로만 저장한다. */
     @Column(nullable = false)
     private Integer currentUsers;
 
@@ -48,8 +54,16 @@ public class ChatRoom extends BaseUpdatedEntity {
     @Column
     private String password;
 
-    /** 이름은 Firestore 메시지 컬렉션을 정하므로 바꾸지 않는다. */
-    public void updateSettings(String description, Integer capacity, Boolean isPrivate, String password) {
+    /** 키가 생기기 전에 만든 방은 이름으로 저장 위치를 정했으므로 그 이름이 키가 된다. */
+    @PostLoad
+    void fillRoomKey() {
+        if (roomKey == null) {
+            roomKey = name;
+        }
+    }
+
+    public void updateSettings(String name, String description, Integer capacity, Boolean isPrivate, String password) {
+        this.name = name;
         this.description = description;
         this.capacity = capacity;
         this.isPrivate = isPrivate;

@@ -105,34 +105,22 @@ public class PostController {
 
     @PostMapping("/{postId}/like")
     public ResponseEntity<Map<String, Object>> likePost(@PathVariable Long postId) {
-        try {
-            postLikeService.like(postId);
-            long likeCount = postLikeService.countLikes(postId);
-            return ResponseEntity.ok(Map.of(
-                    "message", "좋아요를 눌렀습니다.",
-                    "likeCount", likeCount,
-                    "isLiked", true));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        } catch (org.springframework.security.access.AccessDeniedException e) {
-            return ResponseEntity.status(403).body(Map.of("message", e.getMessage()));
-        }
+        postLikeService.like(postId);
+        long likeCount = postLikeService.countLikes(postId);
+        return ResponseEntity.ok(Map.of(
+                "message", "좋아요를 눌렀습니다.",
+                "likeCount", likeCount,
+                "isLiked", true));
     }
 
     @DeleteMapping("/{postId}/like")
     public ResponseEntity<Map<String, Object>> unlikePost(@PathVariable Long postId) {
-        try {
-            postLikeService.unlike(postId);
-            long likeCount = postLikeService.countLikes(postId);
-            return ResponseEntity.ok(Map.of(
-                    "message", "좋아요를 취소했습니다.",
-                    "likeCount", likeCount,
-                    "isLiked", false));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        } catch (org.springframework.security.access.AccessDeniedException e) {
-            return ResponseEntity.status(403).body(Map.of("message", e.getMessage()));
-        }
+        postLikeService.unlike(postId);
+        long likeCount = postLikeService.countLikes(postId);
+        return ResponseEntity.ok(Map.of(
+                "message", "좋아요를 취소했습니다.",
+                "likeCount", likeCount,
+                "isLiked", false));
     }
 
     @GetMapping("/lists/{userId}")

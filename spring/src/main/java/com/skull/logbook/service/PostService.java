@@ -31,6 +31,8 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class PostService {
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final PostRepository postRepository;
     private final PostTagRepository postTagRepository;
     private final UserRepository userRepository;
@@ -90,7 +92,7 @@ public class PostService {
         post.update(dto.getTitle(), dto.getContent());
 
         // 2. 태그 업데이트 (핵심)
-        updatePostTags(post, dto.getTags());
+        updatePostTags(post, dto.getTags() != null ? dto.getTags() : List.of());
     }
 
     private void updatePostTags(Post post, List<String> newTagNames) {
@@ -127,18 +129,18 @@ public class PostService {
 
     // 태그 조회 및 생성 로직 분리 (재사용성)
     private CommonCode getOrCreateTagCode(String tagName) {
-        return commonCodeRepository.findByCodeName(tagName)
+        return commonCodeRepository.findFirstByCodeGroup_GroupCodeAndCodeNameOrderByCodeValue("T", tagName)
                 .orElseGet(() -> {
-                    String newCodeValue = generateNextTagCode();
-                    CommonCodeGroup group = commonCodeGroupRepository.findById("T")
+                    // 새 태그를 동시에 만들면 번호가 겹치므로, 그룹 행을 잠그고 한 번에 하나씩 만든다
+                    CommonCodeGroup group = commonCodeGroupRepository.findForUpdate("T")
                             .orElseThrow(() -> new RuntimeException("태그 그룹이 없습니다."));
-
-                    return commonCodeRepository.save(CommonCode.builder()
-                            .codeGroup(group)
-                            .codeValue(newCodeValue)
-                            .codeName(tagName)
-                            .useYn("Y")
-                            .build());
+                    return commonCodeRepository.findCommittedByCodeName("T", tagName)
+                            .orElseGet(() -> commonCodeRepository.save(CommonCode.builder()
+                                    .codeGroup(group)
+                                    .codeValue(generateNextTagCode())
+                                    .codeName(tagName)
+                                    .useYn("Y")
+                                    .build()));
                 });
     }
 
@@ -154,7 +156,8 @@ public class PostService {
         return "T" + nextNum;
     }
 
-    public List<PostResponseDto> getAllPosts(int page, int size, boolean includeInactive, String filter) {
+    public List<PostResponseDto> getAllPosts(int page, int requestedSize, boolean includeInactive, String filter) {
+        int size = Math.min(requestedSize, MAX_PAGE_SIZE);
         if ("follow".equals(filter) || "liked".equals(filter)) {
             Long currentUserId = getCurrentUserIdOrNull();
             if (currentUserId == null) {
@@ -218,7 +221,7 @@ public class PostService {
         return toPostResponseDtoList(posts, currentUserId);
     }
 
-    private List<PostResponseDto> toPostResponseDtoList(List<Post> posts, Long currentUserId) {
+    public List<PostResponseDto> toPostResponseDtoList(List<Post> posts, Long currentUserId) {
         if (posts.isEmpty()) return Collections.emptyList();
 
         List<Long> postIds = posts.stream().map(Post::getId).toList();

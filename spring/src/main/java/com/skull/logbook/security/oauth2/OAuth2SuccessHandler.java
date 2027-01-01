@@ -1,15 +1,17 @@
 package com.skull.logbook.security.oauth2;
 
 import com.skull.logbook.security.JwtTokenProvider;
+import com.skull.logbook.security.PrincipalDetails;
+import com.skull.logbook.security.RefreshTokenCookieFactory;
+import com.skull.logbook.service.AuthSessionService;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
 import org.springframework.stereotype.Component;
-import org.springframework.beans.factory.annotation.Value;
-
 
 import java.io.IOException;
 
@@ -18,10 +20,9 @@ import java.io.IOException;
 public class OAuth2SuccessHandler extends SimpleUrlAuthenticationSuccessHandler {
 
     private final JwtTokenProvider jwtTokenProvider;
-
-    @Value("${app.oauth2.authorized-redirect-uris}")
-    private String redirectUris;
-
+    private final AuthSessionService authSessionService;
+    private final RefreshTokenCookieFactory refreshTokenCookieFactory;
+    private final OAuth2RedirectUriResolver redirectUriResolver;
 
     @Override
     public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response,
@@ -30,25 +31,13 @@ public class OAuth2SuccessHandler extends SimpleUrlAuthenticationSuccessHandler 
         // JWT 토큰 생성
         String token = jwtTokenProvider.createToken(authentication);
 
-        // 프론트엔드로 리다이렉트 (쿼리 파라미터로 토큰 전달)
-        // 여러 리다이렉트 URI 중 적절한 것 선택
-        String[] uris = redirectUris.split(",");
-        String targetBaseUrl = uris[0]; // 기본값: 첫 번째 주소
+        // 일반 로그인과 같이 refresh 세션을 만들어 토큰을 갱신할 수 있게 함
+        PrincipalDetails principal = (PrincipalDetails) authentication.getPrincipal();
+        String refreshToken = authSessionService.createSession(principal.getId());
+        response.addHeader(HttpHeaders.SET_COOKIE, refreshTokenCookieFactory.create(refreshToken).toString());
 
-        // 요청의 Referer를 확인하여 매칭되는 URI가 있는지 탐색
-        String referer = request.getHeader("Referer");
-        if (referer != null) {
-            for (String uri : uris) {
-                // URI의 프로토콜과 호스트 부분이 Referer에 포함되어 있는지 확인
-                String cleanUri = uri.trim();
-                if (referer.contains(cleanUri.replace("/oauth2/redirect", ""))) {
-                    targetBaseUrl = cleanUri;
-                    break;
-                }
-            }
-        }
-
-        String targetUrl = targetBaseUrl + "?token=" + token;
+        // 프래그먼트(#)는 서버로 전송되지 않아 접속 로그와 Referer에 토큰이 남지 않음
+        String targetUrl = redirectUriResolver.resolve(request) + "#token=" + token;
         getRedirectStrategy().sendRedirect(request, response, targetUrl);
     }
 }

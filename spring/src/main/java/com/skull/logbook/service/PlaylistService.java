@@ -1,7 +1,7 @@
 package com.skull.logbook.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.skull.logbook.dto.PlaylistImportResultDto;
 import com.skull.logbook.dto.PlaylistItemRequestDto;
 import com.skull.logbook.dto.PlaylistItemResponseDto;
@@ -14,7 +14,9 @@ import com.skull.logbook.repository.PlaylistRepository;
 import com.skull.logbook.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
 
@@ -25,6 +27,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 @Service
@@ -39,8 +45,12 @@ public class PlaylistService {
     @Value("${youtube.api-key:}")
     private String youtubeApiKey;
 
-    @Value("${YT_DLP_PATH:/Users/apple/Library/Python/3.9/bin/yt-dlp}")
+    @Value("${yt-dlp.path}")
     private String ytDlpPath;
+
+    private static final int MAX_IMPORT_PAGES = 20; // YouTube API 한 페이지 50곡, 최대 1000곡
+    private static final int IMPORT_TIMEOUT_SECONDS = 50; // nginx 응답 대기 시간(60초)보다 짧게
+    private final Semaphore ytDlpProcesses = new Semaphore(2);
 
     // 1. 플레이리스트 생성
     public PlaylistResponseDto createPlaylist(Long userId, PlaylistRequestDto requestDto) {
@@ -224,10 +234,14 @@ public class PlaylistService {
     }
 
     // 10. YouTube 재생목록 URL에서 곡 목록 가져오기
-    @Transactional(readOnly = true)
+    // DB를 쓰지 않으므로 외부 응답을 기다리는 동안 커넥션을 잡지 않도록 트랜잭션에서 제외
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<PlaylistImportResultDto> importYoutubePlaylist(String playlistUrl) {
         try {
             java.net.URL parsedUrl = java.net.URI.create(playlistUrl).toURL();
+            if (!isYoutubeUrl(parsedUrl)) {
+                throw new IllegalArgumentException("YouTube 주소만 가져올 수 있습니다.");
+            }
             String listParam = null;
             String query = parsedUrl.getQuery();
             if (query != null) {
@@ -256,18 +270,28 @@ public class PlaylistService {
             // RD 등 나머지는 yt-dlp 사용 (최대 25개)
             return importViaYtDlp(playlistUrl, true);
 
-        } catch (IllegalArgumentException e) {
+        } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
-            throw new RuntimeException("재생목록 가져오기 실패: " + e.getMessage(), e);
+            throw new RuntimeException("재생목록 가져오기 실패", e);
         }
+    }
+
+    private static boolean isYoutubeUrl(java.net.URL url) {
+        String host = url.getHost().toLowerCase();
+        return url.getProtocol().startsWith("http")
+                && (host.equals("youtu.be") || host.equals("youtube.com") || host.endsWith(".youtube.com"));
     }
 
     // YouTube Data API v3로 PL 재생목록 가져오기
     private List<PlaylistImportResultDto> importViYoutubeApi(String listId) throws Exception {
         List<PlaylistImportResultDto> results = new ArrayList<>();
-        RestTemplate restTemplate = new RestTemplate();
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(3000);
+        requestFactory.setReadTimeout(5000);
+        RestTemplate restTemplate = new RestTemplate(requestFactory);
         String pageToken = null;
+        int pages = 0;
 
         do {
             String url = "https://www.googleapis.com/youtube/v3/playlistItems"
@@ -283,13 +307,13 @@ public class PlaylistService {
 
             for (JsonNode item : items) {
                 JsonNode snippet = item.path("snippet");
-                String videoId = snippet.path("resourceId").path("videoId").asText(null);
+                String videoId = snippet.path("resourceId").path("videoId").asString(null);
                 if (videoId == null || videoId.isBlank()) continue;
 
-                String title = snippet.path("title").asText("");
-                String thumbnail = snippet.path("thumbnails").path("medium").path("url").asText("");
+                String title = snippet.path("title").asString("");
+                String thumbnail = snippet.path("thumbnails").path("medium").path("url").asString("");
                 if (thumbnail.isBlank()) {
-                    thumbnail = snippet.path("thumbnails").path("default").path("url").asText("");
+                    thumbnail = snippet.path("thumbnails").path("default").path("url").asString("");
                 }
                 // 어떤 경우에도 YouTube 표준 썸네일 URL로 보장
                 if (thumbnail.isBlank()) {
@@ -303,9 +327,9 @@ public class PlaylistService {
             }
 
             JsonNode nextToken = root.path("nextPageToken");
-            pageToken = nextToken.isMissingNode() ? null : nextToken.asText(null);
+            pageToken = nextToken.isMissingNode() ? null : nextToken.asString(null);
 
-        } while (pageToken != null);
+        } while (pageToken != null && ++pages < MAX_IMPORT_PAGES);
 
         return results;
     }
@@ -313,6 +337,17 @@ public class PlaylistService {
     // yt-dlp 프로세스 실행으로 재생목록 가져오기
     // limitTo25=true: RD 재생목록은 최대 25개, false: 무제한(PL 폴백)
     private List<PlaylistImportResultDto> importViaYtDlp(String playlistUrl, boolean limitTo25) throws Exception {
+        if (!ytDlpProcesses.tryAcquire()) {
+            throw new IllegalArgumentException("다른 재생목록을 가져오는 중입니다. 잠시 후 다시 시도해주세요.");
+        }
+        try {
+            return runYtDlp(playlistUrl, limitTo25);
+        } finally {
+            ytDlpProcesses.release();
+        }
+    }
+
+    private List<PlaylistImportResultDto> runYtDlp(String playlistUrl, boolean limitTo25) throws Exception {
         List<PlaylistImportResultDto> results = new ArrayList<>();
         final int MAX_ITEMS = limitTo25 ? 25 : Integer.MAX_VALUE;
 
@@ -326,6 +361,15 @@ public class PlaylistService {
         );
         pb.redirectErrorStream(false); // stderr 분리
         Process process = pb.start();
+
+        // 제한 시간을 넘기면 강제 종료 (아래 readLine이 끝남)
+        AtomicBoolean timedOut = new AtomicBoolean();
+        CompletableFuture.delayedExecutor(IMPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS).execute(() -> {
+            if (process.isAlive()) {
+                timedOut.set(true);
+                process.destroyForcibly();
+            }
+        });
 
         // stderr를 별도 스레드에서 소비 (버퍼 막힘 방지)
         Thread stderrDrainer = new Thread(() -> {
@@ -345,11 +389,11 @@ public class PlaylistService {
                 if (line.isBlank()) continue;
                 try {
                     JsonNode node = mapper.readTree(line);
-                    String id = node.path("id").asText(null);
+                    String id = node.path("id").asString(null);
                     if (id == null || id.isBlank()) continue;
 
-                    String title = node.path("title").asText("");
-                    String thumbnail = node.path("thumbnail").asText("");
+                    String title = node.path("title").asString("");
+                    String thumbnail = node.path("thumbnail").asString("");
                     // yt-dlp flat 모드에서 썸네일이 없을 경우 video ID로 직접 생성
                     if (thumbnail.isBlank()) {
                         thumbnail = "https://img.youtube.com/vi/" + id + "/mqdefault.jpg";
@@ -364,8 +408,11 @@ public class PlaylistService {
         } finally {
             // 읽기 완료 또는 25개 도달 시 프로세스 강제 종료
             process.destroyForcibly();
-            boolean finished = process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
             if (!finished) process.destroyForcibly();
+        }
+        if (timedOut.get()) {
+            throw new IllegalArgumentException("재생목록을 가져오는 데 시간이 너무 오래 걸립니다. 잠시 후 다시 시도해주세요.");
         }
         return results;
     }

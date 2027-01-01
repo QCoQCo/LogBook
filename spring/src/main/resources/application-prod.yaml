@@ -5,3 +5,15 @@ spring:
             # data.sql 시드(테스트 계정 포함)를 운영 DB에 넣지 않음.
             # 공통코드 등 운영에 필요한 데이터는 직접 마이그레이션할 것.
             mode: never
+    jpa:
+        show-sql: false
+
+logging:
+    level:
+        # SQL과 바인딩 값(이메일, 비밀번호 해시 등)을 운영 로그에 남기지 않음
+        org.hibernate.SQL: warn
+        org.hibernate.orm.jdbc.bind: warn
+
+app:
+    # 접속 주소가 바뀌면 서버 .env의 ALLOWED_ORIGINS로 덮어쓸 것 (없는 주소에서는 로그인·저장이 403)
+    allowed-origins: ${ALLOWED_ORIGINS:http://proxogus.codns.com:9008,https://logbooks.cc}

@@ -12,12 +12,18 @@ import java.util.Optional;
 @Repository
 public interface CommonCodeRepository extends JpaRepository<CommonCode, String> {
 
-    /** 태그 명칭으로 공통 코드 단건 조회 */
-    Optional<CommonCode> findByCodeName(String codeName);
+    /** 그룹 안에서 명칭으로 공통 코드 단건 조회 */
+    Optional<CommonCode> findFirstByCodeGroup_GroupCodeAndCodeNameOrderByCodeValue(String groupCode, String codeName);
+
+    /** 위와 같지만, 트랜잭션 시작 뒤에 다른 요청이 저장한 코드까지 읽음 (채번 직전 재확인용) */
+    @Query(value = "SELECT * FROM commonCode c WHERE c.groupCode = :groupCode AND c.codeName = :codeName " +
+            "ORDER BY c.codeValue LIMIT 1 FOR UPDATE",
+            nativeQuery = true)
+    Optional<CommonCode> findCommittedByCodeName(@Param("groupCode") String groupCode, @Param("codeName") String codeName);
 
     /** 채번을 위한 최댓값 조회 (T + 숫자 형태) */
     @Query(value = "SELECT MAX(CAST(SUBSTRING(c.codeValue, 2) AS UNSIGNED)) " +
-            "FROM commonCode c WHERE c.groupCode = :groupCode",
+            "FROM commonCode c WHERE c.groupCode = :groupCode FOR UPDATE",
             nativeQuery = true)
     Integer findMaxNumericValueByGroupCode(@Param("groupCode") String groupCode);
 

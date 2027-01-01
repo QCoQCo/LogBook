@@ -14,6 +14,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -82,32 +84,95 @@ class ChatRoomServiceTest {
     }
 
     @Test
-    void rejectsNameThatMapsToExistingRoomCollection() {
-        assertThatThrownBy(() -> service.createRoom("user", createRequest("VIP 라운지!", true)))
-                .isInstanceOf(IllegalArgumentException.class);
+    void concurrentGuessesCannotExceedAttemptLimit() {
+        AtomicInteger checked = new AtomicInteger();
 
+        IntStream.range(0, 50).parallel().forEach(i -> {
+            try {
+                service.validatePassword(4L, "1111", 7L);
+                checked.incrementAndGet();
+            } catch (IllegalArgumentException locked) {
+                // 제한 횟수를 넘긴 시도
+            }
+        });
+
+        assertThat(checked.get()).isEqualTo(5);
+    }
+
+    @Test
+    void rejectsBlankLongOrDuplicateName() {
+        givenUser("user", 7L, Role.USER);
+        when(repository.existsByNameAndIdNot("VIP 라운지", 0L)).thenReturn(true);
+
+        for (String name : List.of("  ", "가".repeat(31), " VIP 라운지 ")) {
+            assertThatThrownBy(() -> service.createRoom("user", createRequest(name, false)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
         verify(repository, never()).save(any());
     }
 
     @Test
-    void rejectsNameWithoutUsableCharacters() {
-        assertThatThrownBy(() -> service.createRoom("user", createRequest("!!!", false)))
-                .isInstanceOf(IllegalArgumentException.class);
+    void createdRoomIsStoredUnderItsOwnKeyNotItsName() {
+        givenUser("user", 7L, Role.USER);
+
+        // 이름에서 특수문자를 빼면 기존 방과 같아지지만 키가 다르므로 섞이지 않음
+        ChatRoom created = service.createRoom("user", createRequest("VIP 라운지!", true));
+
+        assertThat(created.getRoomKey()).matches("[0-9a-f]{32}");
+        String collection = "chatroom_" + created.getRoomKey() + "_messages";
+        verify(firebaseService).saveRoomAccess(List.of(new FirebaseService.RoomAccess(
+                collection, "VIP 라운지!", true, false)));
+        verify(firebaseService).addRoomMember(collection, 7L);
     }
 
     @Test
-    void createdPrivateRoomRegistersAccessAndCreator() {
-        User creator = mock(User.class);
-        when(creator.getId()).thenReturn(7L);
-        when(creator.getLoginId()).thenReturn("user");
-        when(creator.getNickName()).thenReturn("닉네임");
-        when(userService.getUserByLoginId("user")).thenReturn(creator);
+    void renamedRoomKeepsItsStorageLocation() {
+        ChatRoom own = ownRoom(true, "$2old");
+        givenUser("owner", 7L, Role.USER);
 
-        service.createRoom("user", createRequest("새 비밀방", true));
+        service.updateRoom(5L, "owner", rename(" 새 이름 "));
 
-        verify(firebaseService).saveRoomAccess(List.of(new FirebaseService.RoomAccess(
-                "chatroom_새_비밀방_messages", "새 비밀방", true, false)));
-        verify(firebaseService).addRoomMember("chatroom_새_비밀방_messages", 7L);
+        assertThat(own.getName()).isEqualTo("새 이름");
+        assertThat(own.getRoomKey()).isEqualTo("내 방");
+        // 이름만 바꾸면 참여자의 입장 기록은 그대로
+        verify(firebaseService, never()).removeOtherRoomMembers(anyString(), anyLong());
+
+        service.updateRoom(5L, "owner", updateRequest(null, null, true, "9876"));
+        verify(firebaseService).removeOtherRoomMembers("chatroom_내_방_messages", 7L);
+
+        service.deleteRoom(5L, "owner");
+        verify(firebaseService).deleteRoomData("내 방", "chatroom_내_방_messages");
+    }
+
+    @Test
+    void rejectsRenameToExistingOrInvalidNameButAllowsUnchangedName() {
+        ChatRoom own = ownRoom(false, null);
+        givenUser("owner", 7L, Role.USER);
+        when(repository.existsByNameAndIdNot("VIP 라운지", 5L)).thenReturn(true);
+
+        for (String name : List.of("  ", "가".repeat(31), "VIP 라운지")) {
+            assertThatThrownBy(() -> service.updateRoom(5L, "owner", rename(name)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        verify(repository, never()).saveAndFlush(any());
+
+        service.updateRoom(5L, "owner", rename("내 방"));
+        assertThat(own.getName()).isEqualTo("내 방");
+    }
+
+    @Test
+    void renamedGuestRoomStaysGuestReadableAndPublic() {
+        when(repository.findById(1L)).thenReturn(Optional.of(general));
+        givenUser("admin", 1L, Role.ADMIN);
+
+        service.updateRoom(1L, "admin", rename("로비"));
+        assertThatThrownBy(() -> service.updateRoom(1L, "admin", updateRequest(null, null, true, "1234")))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        service.syncRoomAccess();
+        verify(firebaseService).saveRoomAccess(List.of(
+                new FirebaseService.RoomAccess("chatroom_일반_채팅방_messages", "로비", false, true),
+                new FirebaseService.RoomAccess(VIP_COLLECTION, "VIP 라운지", true, false)));
     }
 
     @Test
@@ -134,6 +199,18 @@ class ChatRoomServiceTest {
 
         verify(repository).delete(own);
         verify(firebaseService).deleteRoomData("내 방", "chatroom_내_방_messages");
+    }
+
+    @Test
+    void adminDeletesOthersRoomButNotSystemRoom() {
+        ChatRoom other = ownRoom(false, null);
+
+        service.deleteRoomByAdmin(5L);
+        verify(repository).delete(other);
+        verify(firebaseService).deleteRoomData("내 방", "chatroom_내_방_messages");
+
+        assertThatThrownBy(() -> service.deleteRoomByAdmin(4L)).isInstanceOf(IllegalArgumentException.class);
+        verify(repository, never()).delete(vip);
     }
 
     @Test
@@ -238,8 +315,15 @@ class ChatRoomServiceTest {
         User user = mock(User.class);
         when(user.getId()).thenReturn(id);
         when(user.getLoginId()).thenReturn(loginId);
+        when(user.getNickName()).thenReturn(loginId);
         when(user.getRole()).thenReturn(role);
         when(userService.getUserByLoginId(loginId)).thenReturn(user);
+    }
+
+    private static UpdateChatRoomRequestDto rename(String name) {
+        UpdateChatRoomRequestDto dto = new UpdateChatRoomRequestDto();
+        dto.setName(name);
+        return dto;
     }
 
     private static UpdateChatRoomRequestDto updateRequest(
@@ -260,7 +344,7 @@ class ChatRoomServiceTest {
     }
 
     private static ChatRoom room(Long id, String name, boolean isPrivate, String password, boolean isSystem) {
-        return ChatRoom.builder().id(id).name(name).admin("a").loginId("owner").isSystem(isSystem)
+        return ChatRoom.builder().id(id).name(name).roomKey(name).admin("a").loginId("owner").isSystem(isSystem)
                 .capacity(50).currentUsers(0).isPrivate(isPrivate).password(password).build();
     }
 }

@@ -8,4 +8,6 @@ import java.util.List;
 public interface ChatRoomRepository extends JpaRepository<ChatRoom, Long> {
 
     List<ChatRoom> findAllByOrderByIdAsc();
+
+    boolean existsByNameAndIdNot(String name, Long id);
 }

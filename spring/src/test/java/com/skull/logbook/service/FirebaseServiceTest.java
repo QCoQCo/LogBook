@@ -45,7 +45,7 @@ class FirebaseServiceTest {
         serviceAccountBase64 = Base64.getEncoder().encodeToString(json.getBytes());
     }
 
-    // 프론트 chatService.js의 sanitizeRoomName을 node로 실행한 결과와 비교
+    // 프론트 chatService.js의 sanitizeRoomKey을 node로 실행한 결과와 비교
     @Test
     void collectionNameMatchesFrontendRule() {
         assertThat(FirebaseService.collectionName("일반 채팅방")).isEqualTo("chatroom_일반_채팅방_messages");

@@ -45,11 +45,7 @@ public class PlaylistController {
             }
         }
 
-        try {
-            return ResponseEntity.ok(playlistService.getPlaylistsByUserId(resolvedUserId));
-        } catch (Exception e) {
-            return ResponseEntity.status(500).body(Map.of("message", e.getMessage()));
-        }
+        return ResponseEntity.ok(playlistService.getPlaylistsByUserId(resolvedUserId));
     }
 
     // 2-1. 플레이리스트 상세 조회 (단건)
@@ -135,12 +131,6 @@ public class PlaylistController {
         String playlistUrl = body.get("playlistUrl");
         if (playlistUrl == null || playlistUrl.isBlank())
             return ResponseEntity.badRequest().body(Map.of("message", "playlistUrl이 필요합니다."));
-        try {
-            return ResponseEntity.ok(playlistService.importYoutubePlaylist(playlistUrl));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        } catch (Exception e) {
-            return ResponseEntity.status(500).body(Map.of("message", "재생목록 가져오기 실패: " + e.getMessage()));
-        }
+        return ResponseEntity.ok(playlistService.importYoutubePlaylist(playlistUrl));
     }
 }

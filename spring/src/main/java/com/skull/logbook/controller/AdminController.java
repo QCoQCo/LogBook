@@ -49,22 +49,18 @@ public class AdminController {
         if (body == null) {
             return ResponseEntity.badRequest().body(Map.of("message", "요청 본문이 없습니다."));
         }
-        try {
-            String nickName = body.get("nickName");
-            String userEmail = body.get("userEmail");
-            String roleStr = body.get("role");
-            Role role = null;
-            if (roleStr != null && !roleStr.isBlank()) {
-                if (!roleStr.equals("USER") && !roleStr.equals("ADMIN") && !roleStr.equals("GUEST")) {
-                    return ResponseEntity.badRequest().body(Map.of("message", "role은 USER, ADMIN, GUEST 중 하나여야 합니다."));
-                }
-                role = Role.valueOf(roleStr);
+        String nickName = body.get("nickName");
+        String userEmail = body.get("userEmail");
+        String roleStr = body.get("role");
+        Role role = null;
+        if (roleStr != null && !roleStr.isBlank()) {
+            if (!roleStr.equals("USER") && !roleStr.equals("ADMIN") && !roleStr.equals("GUEST")) {
+                return ResponseEntity.badRequest().body(Map.of("message", "role은 USER, ADMIN, GUEST 중 하나여야 합니다."));
             }
-            UserResponseDto result = userService.updateUserByAdmin(userId, nickName, userEmail, role);
-            return ResponseEntity.ok(result);
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
+            role = Role.valueOf(roleStr);
         }
+        UserResponseDto result = userService.updateUserByAdmin(userId, nickName, userEmail, role);
+        return ResponseEntity.ok(result);
     }
 
     @PatchMapping("/users/{userId}/role")
@@ -73,23 +69,22 @@ public class AdminController {
         if (roleStr == null || (!roleStr.equals("USER") && !roleStr.equals("ADMIN") && !roleStr.equals("GUEST"))) {
             return ResponseEntity.badRequest().body(Map.of("message", "role은 USER, ADMIN, GUEST 중 하나여야 합니다."));
         }
-        try {
-            Role role = Role.valueOf(roleStr);
-            UserResponseDto result = userService.updateUserRole(userId, role);
-            return ResponseEntity.ok(result);
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
+        Role role = Role.valueOf(roleStr);
+        UserResponseDto result = userService.updateUserRole(userId, role);
+        return ResponseEntity.ok(result);
     }
 
     @DeleteMapping("/users/{userId}")
     public ResponseEntity<?> deleteUser(@PathVariable Long userId) {
-        try {
-            userService.softDeleteUser(userId);
-            return ResponseEntity.ok(Map.of("message", "회원이 삭제 처리되었습니다."));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
+        userService.softDeleteUser(userId);
+        return ResponseEntity.ok(Map.of("message", "회원이 삭제 처리되었습니다."));
+    }
+
+    /** 정지 해제 */
+    @DeleteMapping("/users/{userId}/suspension")
+    public ResponseEntity<?> unsuspendUser(@PathVariable Long userId) {
+        userService.unsuspendUser(userId);
+        return ResponseEntity.ok(Map.of("message", "정지가 해제되었습니다."));
     }
 
     // ========== 게시글 관리 ==========
@@ -110,32 +105,20 @@ public class AdminController {
 
     @DeleteMapping("/posts/{postId}")
     public ResponseEntity<Map<String, String>> deletePost(@PathVariable Long postId) {
-        try {
-            postService.softDeletePost(postId);
-            return ResponseEntity.ok(Map.of("message", "게시글이 삭제 처리되었습니다."));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
+        postService.softDeletePost(postId);
+        return ResponseEntity.ok(Map.of("message", "게시글이 삭제 처리되었습니다."));
     }
 
     @PatchMapping("/posts/{postId}/deactivate")
     public ResponseEntity<Map<String, String>> deactivatePost(@PathVariable Long postId) {
-        try {
-            postService.deactivatePost(postId);
-            return ResponseEntity.ok(Map.of("message", "게시글이 비활성화되었습니다."));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
+        postService.deactivatePost(postId);
+        return ResponseEntity.ok(Map.of("message", "게시글이 비활성화되었습니다."));
     }
 
     @PatchMapping("/posts/{postId}/activate")
     public ResponseEntity<Map<String, String>> activatePost(@PathVariable Long postId) {
-        try {
-            postService.activatePost(postId);
-            return ResponseEntity.ok(Map.of("message", "게시글이 활성화되었습니다."));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
+        postService.activatePost(postId);
+        return ResponseEntity.ok(Map.of("message", "게시글이 활성화되었습니다."));
     }
 
     // ========== 신고 관리 ==========
@@ -156,20 +139,16 @@ public class AdminController {
         if (statusStr == null || statusStr.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("message", "status가 필요합니다."));
         }
-        try {
-            ReportStatus status = ReportStatus.valueOf(statusStr.toUpperCase());
-            String processType = (String) body.get("processType");
-            String processNote = (String) body.get("processNote");
-            Integer suspendDays = null;
-            if (body.get("suspendDays") != null) {
-                suspendDays = Integer.valueOf(body.get("suspendDays").toString());
-            }
-            ReportResponseDto updated = reportService.updateStatus(reportId, status,
-                    processType, processNote, suspendDays);
-            return ResponseEntity.ok(updated);
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
+        ReportStatus status = ReportStatus.valueOf(statusStr.toUpperCase());
+        String processType = (String) body.get("processType");
+        String processNote = (String) body.get("processNote");
+        Integer suspendDays = null;
+        if (body.get("suspendDays") != null) {
+            suspendDays = Integer.valueOf(body.get("suspendDays").toString());
         }
+        ReportResponseDto updated = reportService.updateStatus(reportId, status,
+                processType, processNote, suspendDays);
+        return ResponseEntity.ok(updated);
     }
 
     // ========== 공통코드 ==========
@@ -208,6 +187,12 @@ public class AdminController {
         return ResponseEntity.ok(Map.of("chatRooms", chatRooms));
     }
 
+    @DeleteMapping("/chat/chat-rooms/{id}")
+    public ResponseEntity<Map<String, String>> deleteChatRoom(@PathVariable Long id) {
+        chatRoomService.deleteRoomByAdmin(id);
+        return ResponseEntity.ok(Map.of("message", "삭제되었습니다."));
+    }
+
     private static Map<String, Object> chatRoomToMap(ChatRoom r) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", r.getId());
@@ -217,7 +202,6 @@ public class AdminController {
         map.put("isSystem", Boolean.TRUE.equals(r.getIsSystem()));
         map.put("description", r.getDescription() != null ? r.getDescription() : "");
         map.put("capacity", r.getCapacity() != null ? r.getCapacity() : 50);
-        map.put("currentUsers", r.getCurrentUsers() != null ? r.getCurrentUsers() : 0);
         map.put("isPrivate", Boolean.TRUE.equals(r.getIsPrivate()));
         map.put("createdAt", r.getCreatedAt() != null ? r.getCreatedAt().toString() : "2024-01-01");
         map.put("updatedAt", r.getUpdatedAt() != null ? r.getUpdatedAt().toString() : "2024-01-15");

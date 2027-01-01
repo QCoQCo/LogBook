@@ -207,6 +207,8 @@ INSERT IGNORE INTO post (id, userId, title, content, createdAt, updatedAt, delet
 (198, 3, 'API 문서 작성을 위한 Swagger(OpenAPI)', '코드 주석을 통해 자동으로 API 문서를 생성해주고 테스트 기능까지 제공하는 스웨거(Swagger) 도입기입니다.\n\n![Swagger 이미지](https://picsum.photos/seed/198/600/360)', '2021-01-30 15:10:00', '2021-01-30 15:10:00', NULL),
 (199, 4, 'SPA(Single Page Application)의 장단점', '페이지 이동 없이 부드러운 사용자 경험을 제공하는 SPA의 구조적 특징과 SEO 문제 등 고려해야 할 단점들입니다.\n\n![SPA 이미지](https://picsum.photos/seed/199/600/360)', '2021-01-25 11:00:00', '2021-01-25 11:00:00', NULL),
 (200, 0, '코딩 입문자를 위한 언어 추천', '2021년 기준, 목적(웹, 데이터, 앱 등)에 따라 입문자가 배우기 가장 좋은 프로그래밍 언어를 추천하고 이유를 설명합니다.\n\n![프로그래밍 언어 이미지](https://picsum.photos/seed/200/600/360)', '2021-01-20 08:30:00', '2021-01-20 08:30:00', NULL);
+-- 작성자가 없는 에러페이지 테스트 글은 피드와 검색에서 제외
+UPDATE post SET isActive = 0 WHERE id = 2 AND userId = -1;
 
 -- user
 INSERT IGNORE INTO user (id, loginId, password, nickName, userEmail, profilePhoto, introduction, createdAt, updatedAt, deletedAt, role) VALUES

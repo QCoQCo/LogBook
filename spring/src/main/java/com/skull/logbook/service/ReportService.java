@@ -87,11 +87,15 @@ public class ReportService {
         }
         Report report = reportRepository.findById(reportId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 신고입니다."));
+        if (report.getStatus() != ReportStatus.PENDING) {
+            throw new IllegalArgumentException("이미 처리된 신고입니다.");
+        }
         report.setStatus(status);
 
         // 처리 정보 저장
         if (status == ReportStatus.PROCESSED) {
             report.setProcessInfo(processType, processNote, suspendDays);
+            applyToReportedUser(report.getReportedUser().getId(), processType, suspendDays);
             // 알림: 신고자에게 "회원님이 신고하신 내용이 처리되었습니다."
             notificationService.createAndPush(
                     NotificationType.REPORT_PROCESSED,
@@ -104,5 +108,17 @@ public class ReportService {
         }
 
         return ReportResponseDto.from(report);
+    }
+
+    /** 처리 방식에 따라 신고 대상 계정을 정지하거나 삭제 (경고는 기록만 남김) */
+    private void applyToReportedUser(Long userId, String processType, Integer suspendDays) {
+        if ("suspend".equals(processType)) {
+            if (suspendDays == null || suspendDays < 1) {
+                throw new IllegalArgumentException("정지 기간은 1일 이상이어야 합니다.");
+            }
+            userService.suspendUser(userId, suspendDays);
+        } else if ("delete".equals(processType)) {
+            userService.softDeleteUser(userId);
+        }
     }
 }

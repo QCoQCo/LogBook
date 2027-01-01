@@ -54,7 +54,7 @@ public class ChatController {
         return ResponseEntity.status(HttpStatus.CREATED).body(toMap(room));
     }
 
-    // 채팅방 수정 (이름 제외)
+    // 채팅방 수정
     @PatchMapping("/chat-rooms/{id}")
     public ResponseEntity<Map<String, Object>> updateChatRoom(
             @PathVariable Long id,
@@ -101,13 +101,13 @@ public class ChatController {
     private static Map<String, Object> toMap(ChatRoom r) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", r.getId());
+        map.put("roomKey", r.getRoomKey());
         map.put("name", r.getName());
         map.put("admin", r.getAdmin());
         map.put("loginId", r.getLoginId() != null ? r.getLoginId() : "");
         map.put("isSystem", Boolean.TRUE.equals(r.getIsSystem()));
         map.put("description", r.getDescription() != null ? r.getDescription() : "");
         map.put("capacity", r.getCapacity() != null ? r.getCapacity() : 50);
-        map.put("currentUsers", r.getCurrentUsers() != null ? r.getCurrentUsers() : 0);
         map.put("isPrivate", Boolean.TRUE.equals(r.getIsPrivate()));
         map.put("createdAt", r.getCreatedAt() != null ? r.getCreatedAt().toString() : "2024-01-01");
         map.put("updatedAt", r.getUpdatedAt() != null ? r.getUpdatedAt().toString() : "2024-01-15");

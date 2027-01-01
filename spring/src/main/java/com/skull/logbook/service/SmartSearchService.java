@@ -1,37 +1,41 @@
 package com.skull.logbook.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.skull.logbook.dto.PostResponseDto;
 import com.skull.logbook.dto.SearchResponseDto;
 import com.skull.logbook.entity.Post;
 import com.skull.logbook.entity.SearchMetadata;
 import com.skull.logbook.repository.CommonCodeRepository;
-import com.skull.logbook.repository.PostLikeRepository;
 import com.skull.logbook.repository.PostRepository;
 import com.skull.logbook.repository.PostTagRepository;
 import com.skull.logbook.repository.SearchMetadataRepository;
-import com.skull.logbook.repository.UserRepository;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.Semaphore;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 public class SmartSearchService {
 
+    private static final int MAX_PAGE_SIZE = 100;
+    /** 검색어 하나당 점수를 매길 최대 게시글 수 */
+    private static final int MAX_CANDIDATES = 200;
+    private static final Duration AI_RETRY_DELAY = Duration.ofMinutes(1);
+
     private final PostRepository postRepository;
     private final PostTagRepository postTagRepository;
-    private final PostLikeRepository postLikeRepository;
-    private final UserRepository userRepository;
+    private final PostService postService;
     private final CommonCodeRepository commonCodeRepository;
     private final SearchMetadataRepository searchMetadataRepository;
     private final WebClient googleWebClient;
@@ -39,11 +43,15 @@ public class SmartSearchService {
     private final String googleApiKey;
     private final List<String> googleModels;
 
+    /** AI 응답을 기다리는 동안 요청 스레드가 묶이므로 동시 호출 수를 제한 */
+    private final Semaphore aiCalls = new Semaphore(5);
+    /** 모든 모델이 실패하면 이 시각까지 AI를 호출하지 않음 */
+    private volatile Instant aiPausedUntil = Instant.MIN;
+
     @Autowired
     public SmartSearchService(PostRepository postRepository,
             PostTagRepository postTagRepository,
-            PostLikeRepository postLikeRepository,
-            UserRepository userRepository,
+            PostService postService,
             CommonCodeRepository commonCodeRepository,
             SearchMetadataRepository searchMetadataRepository,
             WebClient googleWebClient,
@@ -52,8 +60,7 @@ public class SmartSearchService {
             java.util.List<String> googleModels) {
         this.postRepository = postRepository;
         this.postTagRepository = postTagRepository;
-        this.postLikeRepository = postLikeRepository;
-        this.userRepository = userRepository;
+        this.postService = postService;
         this.commonCodeRepository = commonCodeRepository;
         this.searchMetadataRepository = searchMetadataRepository;
         this.googleWebClient = googleWebClient;
@@ -62,66 +69,42 @@ public class SmartSearchService {
         this.googleModels = googleModels;
     }
 
-    public SearchResponseDto search(String query, int page, int size, Boolean tagOnly, Boolean includeInactive) {
+    /** @param currentUserId 비로그인이면 null. 새 검색어의 AI 분석은 로그인 사용자만 사용 */
+    public SearchResponseDto search(String query, int page, int requestedSize, Boolean tagOnly, Boolean includeInactive,
+            Long currentUserId) {
+        int size = Math.min(requestedSize, MAX_PAGE_SIZE);
         // Tag 전용 검색
         if (Boolean.TRUE.equals(tagOnly)) {
-            return searchByTagOnly(query, page, size, includeInactive);
+            return searchByTagOnly(query, page, size, includeInactive, currentUserId);
         }
 
         // 기존 하이브리드 검색 로직
         // 1. AI 분석 수행 (캐싱 포함)
-        Map<String, Object> aiAnalysis = getAiSearchAnalysis(query);
+        Map<String, Object> aiAnalysis = getAiSearchAnalysis(query, currentUserId != null);
 
         // 2. 검색 대상 키워드 결정
         Object tqValue = (aiAnalysis != null) ? aiAnalysis.get("translatedQuery") : null;
         String translatedQuery = (tqValue != null) ? (String) tqValue : query;
         String searchTarget = (translatedQuery != null && !translatedQuery.isBlank()) ? translatedQuery : query;
 
-        @SuppressWarnings("unchecked")
-        List<String> synonyms = (aiAnalysis != null)
-                ? (List<String>) aiAnalysis.getOrDefault("synonyms", new ArrayList<>())
-                : new ArrayList<>();
-        @SuppressWarnings("unchecked")
-        List<String> suggestedTags = (aiAnalysis != null)
-                ? (List<String>) aiAnalysis.getOrDefault("suggestedTags", new ArrayList<>())
-                : new ArrayList<>();
-        @SuppressWarnings("unchecked")
-        List<String> relatedTopics = (aiAnalysis != null)
-                ? (List<String>) aiAnalysis.getOrDefault("relatedTopics", new ArrayList<>())
-                : new ArrayList<>();
+        List<String> synonyms = stringList(aiAnalysis, "synonyms");
+        List<String> suggestedTags = stringList(aiAnalysis, "suggestedTags");
+        List<String> relatedTopics = stringList(aiAnalysis, "relatedTopics");
 
-        System.out.println("Original Query: " + query);
-        System.out.println("Translated Query: " + translatedQuery);
-        System.out.println("Search Target: " + searchTarget);
-        System.out.println("Synonyms: " + synonyms);
+        log.debug("Search target: {}, synonyms: {}", searchTarget, synonyms);
 
         Set<Post> allPosts = new HashSet<>();
-        Pageable pageable = PageRequest.of(page, size);
+        // 여러 검색 결과를 합쳐 점수순으로 정렬하므로, 페이지는 정렬한 뒤에 자른다
+        Pageable candidates = PageRequest.of(0, MAX_CANDIDATES);
 
         // 3. [Hybrid Logic] 확장 검색 수행 & Synonyms Batching
         boolean incInactive = Boolean.TRUE.equals(includeInactive);
-        if (incInactive) {
-            allPosts.addAll(postRepository.findByDeletedAtIsNullAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-                    searchTarget, searchTarget, pageable));
-            if (!translatedQuery.equalsIgnoreCase(searchTarget)) {
-                allPosts.addAll(postRepository.findByDeletedAtIsNullAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-                        translatedQuery, translatedQuery, pageable));
-            }
-            for (String syn : synonyms) {
-                allPosts.addAll(postRepository.findByDeletedAtIsNullAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-                        syn, syn, pageable));
-            }
-        } else {
-            allPosts.addAll(postRepository.findByDeletedAtIsNullAndIsActiveTrueAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-                    searchTarget, searchTarget, pageable));
-            if (!translatedQuery.equalsIgnoreCase(searchTarget)) {
-                allPosts.addAll(postRepository.findByDeletedAtIsNullAndIsActiveTrueAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-                        translatedQuery, translatedQuery, pageable));
-            }
-            for (String syn : synonyms) {
-                allPosts.addAll(postRepository.findByDeletedAtIsNullAndIsActiveTrueAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-                        syn, syn, pageable));
-            }
+        allPosts.addAll(postRepository.searchByKeyword(searchTarget, incInactive, candidates));
+        if (!translatedQuery.equalsIgnoreCase(searchTarget)) {
+            allPosts.addAll(postRepository.searchByKeyword(translatedQuery, incInactive, candidates));
+        }
+        for (String syn : synonyms) {
+            allPosts.addAll(postRepository.searchByKeyword(syn, incInactive, candidates));
         }
 
         // 4. [Bulk Data Fetching] N+1 문제 해결을 위한 일괄 태그 조회
@@ -139,26 +122,29 @@ public class SmartSearchService {
                 .map(post -> new PostWithScore(post,
                         calculateRepresentativeScore(post, searchTarget, suggestedTags, aiAnalysis,
                                 allTagsMap.getOrDefault(post.getId(), Collections.emptyList()))))
-                .peek(p -> System.out.println("[Score] Post: " + p.post.getTitle() + " -> " + p.score)) // DEBUG
                 .filter(p -> p.score >= strictThreshold) // [DSW Strict Filter]
                 .filter(p -> p.score > -1000) // [Safety] Clash (-2000) 발생 시 절대 노출 금지
-                .sorted(Comparator.comparing(PostWithScore::getScore).reversed())
-                // .limit(5) // [FIX] Pagination 적용으로 인해 limit 제거 (Pageable로 이미 제한됨)
-                // 하지만 여러 쿼리 합치면서 size보다 커질 수 있으므로 다시 limit 적용 필요
-                // 사실 pageable이 각 쿼리마다 적용되므로 합치면 size * N 개가 될 수 있음.
-                // 정석대로라면 DB에서 정렬해야 하나 복잡하므로 메모리 정렬 후 상위 n개 자름.
-                // 다음 페이지 처리가 완벽하진 않지만(중복/누락 가능성), 현재 구조상 최선.
+                .sorted(Comparator.comparing(PostWithScore::getScore)
+                        .thenComparing(p -> p.post.getCreatedAt())
+                        .thenComparing(p -> p.post.getId())
+                        .reversed())
+                .skip((long) page * size)
                 .limit(size)
                 .collect(Collectors.toList());
 
-        // [NEW] 검색 결과가 없을 때 CommonCode 기반 AI 추천 (첫 페이지일 때만)
+        // 검색 결과가 없으면 AI가 제안한 태그만 안내 (첫 페이지일 때만)
         if (scoredPosts.isEmpty() && page == 0) {
-            System.out.println("[Empty Result] No posts found for query: " + query);
-            return handleEmptyResult(query);
+            boolean hasAiTags = !suggestedTags.isEmpty() || !relatedTopics.isEmpty();
+            return new SearchResponseDto(
+                    new ArrayList<>(),
+                    suggestedTags,
+                    relatedTopics,
+                    new ArrayList<>(),
+                    hasAiTags ? "EMPTY_RESULT_WITH_AI_TAGS" : "EMPTY_RESULT");
         }
 
         List<Post> finalPosts = scoredPosts.stream().map(p -> p.post).collect(Collectors.toList());
-        List<PostResponseDto> postDtos = toPostResponseDtos(finalPosts);
+        List<PostResponseDto> postDtos = postService.toPostResponseDtoList(finalPosts, currentUserId);
 
         // 6. [Hybrid Tag Recommendation] (User Requirement: Max 6)
         List<String> finalSuggestedTags = new ArrayList<>();
@@ -227,7 +213,7 @@ public class SmartSearchService {
                     finalRelatedTopics.add(tag);
                 }
             } catch (Exception e) {
-                System.err.println("Fallback failed: " + e.getMessage());
+                log.warn("추천 태그 조회 실패", e);
             }
         }
 
@@ -242,18 +228,15 @@ public class SmartSearchService {
     /**
      * Tag 전용 검색 (AI 분석 없이 정확한 태그 매칭만)
      */
-    private SearchResponseDto searchByTagOnly(String tagName, int page, int size, Boolean includeInactive) {
-        System.out.println("[Tag Search] Searching for tag: " + tagName + ", page: " + page);
-
+    private SearchResponseDto searchByTagOnly(String tagName, int page, int size, Boolean includeInactive,
+            Long currentUserId) {
         // postTag JOIN으로 정확한 태그 매칭 (Pageable 적용)
         Pageable pageable = PageRequest.of(page, size);
         List<Post> posts = Boolean.TRUE.equals(includeInactive)
                 ? postRepository.findByTagNameIncludeInactive(tagName, pageable)
                 : postRepository.findByTagName(tagName, pageable);
 
-        System.out.println("[Tag Search] Found posts: " + posts.size());
-
-        List<PostResponseDto> postDtos = toPostResponseDtos(posts);
+        List<PostResponseDto> postDtos = postService.toPostResponseDtoList(posts, currentUserId);
 
         // 메타데이터 저장 (첫 페이지일 때만 저장하거나 항상 저장? 일단 저장)
         if (page == 0) {
@@ -299,10 +282,6 @@ public class SmartSearchService {
         String title = post.getTitle().toLowerCase();
         String content = post.getContent().toLowerCase();
         String lowQuery = query.toLowerCase();
-
-        // 0. 강제 배제 (Noise Removal)
-        if (title.contains("[error case]") || title.contains("테스트용"))
-            return -9999;
 
         // 1. 태그 일치 점수 (Intent Tag Priority) - Special Character Support
         boolean hasPrimaryTag = false;
@@ -350,8 +329,6 @@ public class SmartSearchService {
 
             if (isShortQuery && !isWordMatch) {
                 // 부분 일치(Noise)로 판명되면 감점 (예: "venv"에 "env"가 포함된 경우)
-                System.out.println(
-                        "  -> [Precision] Partial substring match rejected: '" + lowQuery + "' in '" + title + "'");
                 score -= 200;
             } else {
                 // [FIX] 태그가 없는 게시물은 페널티 대신 제목 일치 보너스
@@ -378,8 +355,6 @@ public class SmartSearchService {
 
             if (isShortQuery && !isWordMatch) {
                 // 부분 일치(Noise) → 점수 없음
-                System.out
-                        .println("  -> [Precision] Content substring match rejected: '" + lowQuery + "' in content");
             } else {
                 // 본문 일치 시 기본 점수 부여 (Threshold 30/50 통과 가능하도록)
                 score += 50;
@@ -388,14 +363,16 @@ public class SmartSearchService {
 
         // 3. 동적 의미론적 가중치 (Dynamic Semantic Weighting - DSW)
         // AI가 분석한 온톨로지 맵을 사용하여 기술 간 관계(동질, 종속, 생계, 적대)를 점수에 반영
-        @SuppressWarnings("unchecked")
-        Map<String, Double> rawMap = (aiAnalysis != null && aiAnalysis.containsKey("semanticWeightMap"))
-                ? (Map<String, Double>) aiAnalysis.get("semanticWeightMap")
-                : Collections.emptyMap();
-
         // [Normalization] 모든 키를 소문자로 정규화하여 대소문자 무관하게 비교 가능하도록 처리
         Map<String, Double> semanticMap = new HashMap<>();
-        rawMap.forEach((k, v) -> semanticMap.put(k.toLowerCase(), v));
+        if (aiAnalysis != null && aiAnalysis.get("semanticWeightMap") instanceof Map<?, ?> rawMap) {
+            rawMap.forEach((k, v) -> {
+                // AI가 가중치를 정수(1)로 줄 때도 있음
+                if (v instanceof Number weight) {
+                    semanticMap.put(k.toString().toLowerCase(), weight.doubleValue());
+                }
+            });
+        }
 
         // [DSW Title Analysis] 제목에서 semanticWeightMap 용어 기반으로 점수 조정
         boolean hasClashInTitle = false;
@@ -418,7 +395,6 @@ public class SmartSearchService {
 
         // [Clash Handling] 충돌 기술이 감지되었으나 명확한 의도(Identity)가 없으면 노출 차단
         if (hasClashInTitle && !hasIdentityInTitle) {
-            System.out.println("  -> [DSW] Rejected by term clash: " + title);
             return -2000; // 절대 노출되지 않도록 강력한 탈락 점수
         }
 
@@ -430,120 +406,15 @@ public class SmartSearchService {
         return score;
     }
 
-    /**
-     * 검색 결과가 없을 때 CommonCode 태그 기반 AI 추천
-     */
-    private SearchResponseDto handleEmptyResult(String query) {
-        try {
-            // 1. CommonCode에서 전체 태그 조회 (groupCode = T)
-            List<String> allTags = commonCodeRepository.findAll()
-                    .stream()
-                    .filter(cc -> cc.getCodeGroup() != null && "T".equals(cc.getCodeGroup().getGroupCode()))
-                    .filter(cc -> "Y".equals(cc.getUseYn()))
-                    .map(cc -> cc.getCodeName())
-                    .collect(Collectors.toList());
-
-            System.out.println("[Empty Result] All Tags Count: " + allTags.size());
-
-            // 2. AI 프롬프트 구성
-            String prompt = String.format(
-                    "사용자가 '%s'를 검색했으나 관련 글이 없습니다. " +
-                            "다음 태그 목록에서 검색어와 직접 관련된 태그 최대 5개(suggestedTags)와 " +
-                            "같이 알면 좋은 태그 최대 5개(relatedTopics)를 추천해주세요.\n\n" +
-                            "태그 목록: %s\n\n" +
-                            "응답은 반드시 다음 JSON 형식으로만 작성하세요:\n" +
-                            "{\n" +
-                            "  \"suggestedTags\": [\"태그1\", \"태그2\"],\n" +
-                            "  \"relatedTopics\": [\"태그A\", \"태그B\"]\n" +
-                            "}",
-                    query, allTags);
-
-            // 3. AI 호출
-            Map<String, Object> aiResponse = callGoogleAISimple(prompt);
-
-            @SuppressWarnings("unchecked")
-            List<String> suggestedTags = (aiResponse != null)
-                    ? (List<String>) aiResponse.getOrDefault("suggestedTags", new ArrayList<>())
-                    : new ArrayList<>();
-
-            @SuppressWarnings("unchecked")
-            List<String> relatedTopics = (aiResponse != null)
-                    ? (List<String>) aiResponse.getOrDefault("relatedTopics", new ArrayList<>())
-                    : new ArrayList<>();
-
-            System.out.println("[Empty Result] Suggested Tags: " + suggestedTags);
-            System.out.println("[Empty Result] Related Topics: " + relatedTopics);
-
-            // 4. 메타데이터 저장 (AI 추천 태그 포함)
-            saveEmptyResultMetadata(query, suggestedTags, relatedTopics);
-
-            // 5. 빈 결과 반환 (posts는 비어있지만 태그는 추천)
-            return new SearchResponseDto(
-                    new ArrayList<>(), // posts: 빈 리스트
-                    suggestedTags,
-                    relatedTopics,
-                    new ArrayList<>(), // recommendedPosts: 빈 리스트
-                    "EMPTY_RESULT_WITH_AI_TAGS");
-        } catch (Exception e) {
-            System.err.println("[Empty Result] Error: " + e.getMessage());
-            // 에러 발생 시 완전히 빈 결과 반환
-            return new SearchResponseDto(
-                    new ArrayList<>(),
-                    new ArrayList<>(),
-                    new ArrayList<>(),
-                    new ArrayList<>(),
-                    "EMPTY_RESULT_ERROR");
+    /** AI 응답에서 문자열 목록만 꺼냄 (null, 빈 값, 다른 타입은 제외) */
+    private static List<String> stringList(Map<String, Object> analysis, String key) {
+        if (analysis == null || !(analysis.get(key) instanceof List<?> values)) {
+            return new ArrayList<>();
         }
-    }
-
-    /**
-     * Google AI 단순 호출 (JSON 응답 파싱)
-     */
-    private Map<String, Object> callGoogleAISimple(String prompt) {
-        for (int i = 0; i < googleModels.size(); i++) {
-            String model = googleModels.get(i);
-            try {
-                System.out.println("Calling AI Model for empty result: " + model);
-
-                Map<String, Object> requestBody = Map.of(
-                        "contents", List.of(Map.of(
-                                "parts", List.of(Map.of("text", prompt)))));
-
-                String response = googleWebClient.post()
-                        .uri("/v1beta/models/" + model + ":generateContent?key=" + googleApiKey)
-                        .bodyValue(requestBody)
-                        .retrieve()
-                        .bodyToMono(String.class)
-                        .timeout(Duration.ofSeconds(5))
-                        .block();
-
-                // JSON 파싱
-                @SuppressWarnings("unchecked")
-                Map<String, Object> parsed = objectMapper.readValue(response, Map.class);
-                @SuppressWarnings("unchecked")
-                List<Map<String, Object>> candidates = (List<Map<String, Object>>) parsed.get("candidates");
-
-                if (candidates != null && !candidates.isEmpty()) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> content = (Map<String, Object>) candidates.get(0).get("content");
-                    @SuppressWarnings("unchecked")
-                    List<Map<String, Object>> parts = (List<Map<String, Object>>) content.get("parts");
-                    String text = (String) parts.get(0).get("text");
-
-                    // JSON 추출 (```json ``` 제거)
-                    String jsonContent = text.replaceAll("```json\\s*", "").replaceAll("```", "").trim();
-
-                    return objectMapper.readValue(jsonContent, Map.class);
-                }
-            } catch (Exception e) {
-                System.err.println("Model " + model + " failed: " + e.getMessage());
-                if (i == googleModels.size() - 1) {
-                    System.err.println("All AI Models failed for empty result.");
-                    return null;
-                }
-            }
-        }
-        return null;
+        return values.stream()
+                .filter(v -> v instanceof String text && !text.isBlank())
+                .map(v -> (String) v)
+                .collect(Collectors.toList());
     }
 
     private List<String> extractRelatedTagsFromData(List<Object[]> allTagData, List<String> suggestions, int limit) {
@@ -559,14 +430,13 @@ public class SmartSearchService {
                 .collect(Collectors.toList());
     }
 
-    private Map<String, Object> getAiSearchAnalysis(String query) {
+    private Map<String, Object> getAiSearchAnalysis(String query, boolean isLogin) {
         // 1. [DB Cache Check] 주인님의 시간을 위해 DB 먼저 확인
         Optional<SearchMetadata> cached = searchMetadataRepository.findBySearchQuery(query);
         // [Architectural Fix] 캐시는 존재하나 DSW(semanticWeightMap) 정보가 없는 구버전 기록이면 무시하고 신규
         // 분석 수행
         if (cached.isPresent() && cached.get().getSemanticWeightMap() != null) {
             SearchMetadata meta = cached.get();
-            System.out.println("Metadata Cache HIT! (Query: " + query + ")");
             try {
                 Map<String, Object> result = new HashMap<>();
                 result.put("intent", meta.getIntent());
@@ -587,20 +457,23 @@ public class SmartSearchService {
                 result.put("confidence", 1.0);
                 return result;
             } catch (Exception e) {
-                System.err.println("Cache Read Error, fallback to AI");
+                log.warn("검색 분석 캐시를 읽지 못해 다시 분석합니다.", e);
             }
         }
 
-        return getAiAnalysisForEvolution(query);
+        if (!isLogin || Instant.now().isBefore(aiPausedUntil) || !aiCalls.tryAcquire()) {
+            return Collections.emptyMap(); // 기본 검색
+        }
+        try {
+            return getAiAnalysisForEvolution(query);
+        } finally {
+            aiCalls.release();
+        }
     }
 
     private Map<String, Object> getAiAnalysisForEvolution(String query) {
         // AI 분석을 위한 공통 로직 호출
-        List<String> existingTags = commonCodeRepository.findAll().stream()
-                .map(it -> it.getCodeName())
-                .distinct()
-                .limit(20)
-                .collect(Collectors.toList());
+        List<String> existingTags = commonCodeRepository.findCodeNamesByGroupCode("T");
         return getAiSearchAnalysisInternal(query, existingTags, false);
     }
 
@@ -623,15 +496,10 @@ public class SmartSearchService {
                         "REQUIRED: Generate 3-5 `relatedTopics` even if not in DB Tags.",
                 query, existingTags);
 
-        // [Dynamic Token Calculation] Google Gemini Limit (30k+ but let's be safe)
-        int estimatedInputTokens = prompt.length() / 3;
-        System.out.println("[Token Calc] Input: ~" + estimatedInputTokens + " tokens");
-
         // [Failover Strategy] Iterate through available models
         Map<String, Object> finalResponse = null;
 
         for (String model : googleModels) {
-            System.out.println("Trying LLM Model: " + model);
             try {
                 // Google Gemini Request Body Construction
                 Map<String, Object> requestBody = Map.of(
@@ -642,10 +510,8 @@ public class SmartSearchService {
                                 "temperature", 0.0));
 
                 Map<String, Object> response = googleWebClient.post()
-                        .uri(uriBuilder -> uriBuilder
-                                .path("/v1beta/models/" + model + ":generateContent")
-                                .queryParam("key", googleApiKey)
-                                .build())
+                        .uri("/v1beta/models/{model}:generateContent", model)
+                        .header("x-goog-api-key", googleApiKey)
                         .bodyValue(requestBody)
                         .retrieve()
                         .bodyToMono(Map.class)
@@ -660,7 +526,6 @@ public class SmartSearchService {
                                     List<Map<String, Object>> parts = (List<Map<String, Object>>) contentMap
                                             .get("parts");
                                     String text = (String) parts.get(0).get("text");
-                                    System.out.println("RAW AI Content (" + model + "): " + text);
                                     return objectMapper.readValue(text, Map.class);
                                 }
                                 return Collections.emptyMap();
@@ -678,14 +543,15 @@ public class SmartSearchService {
                 }
 
             } catch (Exception e) {
-                System.err.println("Model " + model + " failed: " + e.getMessage());
+                log.warn("AI 모델 {} 호출 실패: {}", model, e.getMessage());
                 // Continue to next model
             }
         }
 
         if (finalResponse == null || finalResponse.isEmpty()) {
-            System.out.println("All AI Models failed. Returning basic search results.");
-            return Map.of("_error", "all_models_failed");
+            log.warn("모든 AI 모델 호출에 실패해 {}초 동안 기본 검색만 사용합니다.", AI_RETRY_DELAY.toSeconds());
+            aiPausedUntil = Instant.now().plus(AI_RETRY_DELAY);
+            return Collections.emptyMap();
         }
 
         // Assign to 'response' for backward compatibility with downstream logic
@@ -693,36 +559,23 @@ public class SmartSearchService {
 
         // [Schema Evolution] Save to DB
         if (response != null && !response.isEmpty()) {
-            // [Optimization] Timeout 발생 시 재시도 없이 즉시 Basic Search로 전환 (Latency 보장)
-            if (response.containsKey("_error")) {
-                System.out.println("AI Search Skipped due to Timeout/Error. Returning basic search results.");
-                return Collections.emptyMap();
-            }
-
-            System.out.println("AI Analysis Success -> Saving to Metadata Cache");
             try {
                 // Retry Logic: If AI returns incomplete/invalid JSON (confidence low or missing
                 // key), retry once
                 if (!response.containsKey("translatedQuery") && !isRetry) {
                     // Retry with same timeout
-                    System.out.println("AI Response is missing translatedQuery. Retrying once...");
                     return getAiSearchAnalysisInternal(query, existingTags, true);
                 }
 
                 SearchMetadata meta;
                 Optional<SearchMetadata> existing = searchMetadataRepository.findBySearchQuery(query);
                 if (existing.isPresent()) {
-                    System.out.println("Metadata Cache Update: " + query);
                     meta = existing.get();
                     meta.setIntent((String) response.get("intent"));
                     meta.setTranslatedQuery((String) response.getOrDefault("translatedQuery", query)); // 저장
-                    List<String> synonyms = (List<String>) response.get("synonyms");
-                    List<String> suggestedTags = (List<String>) response.get("suggestedTags");
-                    List<String> relatedTopics = (List<String>) response.get("relatedTopics");
-
-                    meta.setSynonyms(String.join(",", synonyms));
-                    meta.setSuggestedTags(String.join(",", suggestedTags));
-                    meta.setRelatedTopics(String.join(",", relatedTopics));
+                    meta.setSynonyms(String.join(",", stringList(response, "synonyms")));
+                    meta.setSuggestedTags(String.join(",", stringList(response, "suggestedTags")));
+                    meta.setRelatedTopics(String.join(",", stringList(response, "relatedTopics")));
                     meta.setSemanticWeightMap(response.containsKey("semanticWeightMap")
                             ? objectMapper.writeValueAsString(response.get("semanticWeightMap"))
                             : null);
@@ -731,9 +584,9 @@ public class SmartSearchService {
                             .searchQuery(query)
                             .intent((String) response.get("intent"))
                             .translatedQuery((String) response.getOrDefault("translatedQuery", query)) // 저장
-                            .synonyms(String.join(",", (List<String>) response.get("synonyms")))
-                            .suggestedTags(String.join(",", (List<String>) response.get("suggestedTags")))
-                            .relatedTopics(String.join(",", (List<String>) response.get("relatedTopics")))
+                            .synonyms(String.join(",", stringList(response, "synonyms")))
+                            .suggestedTags(String.join(",", stringList(response, "suggestedTags")))
+                            .relatedTopics(String.join(",", stringList(response, "relatedTopics")))
                             .semanticWeightMap(response.containsKey("semanticWeightMap")
                                     ? objectMapper.writeValueAsString(response.get("semanticWeightMap"))
                                     : null)
@@ -741,7 +594,7 @@ public class SmartSearchService {
                 }
                 searchMetadataRepository.save(meta);
             } catch (Exception e) {
-                System.err.println("DB Save Failed: " + e.getMessage());
+                log.warn("검색 분석 결과 저장 실패", e);
             }
         }
 
@@ -760,88 +613,9 @@ public class SmartSearchService {
                         .intent(intent)
                         .build();
                 searchMetadataRepository.save(meta);
-                System.out.println("[Metadata] Saved simple metadata for: " + query);
             }
         } catch (Exception e) {
-            System.err.println("[Metadata] Save failed: " + e.getMessage());
+            log.warn("검색 기록 저장 실패", e);
         }
-    }
-
-    /**
-     * 빈 결과 메타데이터 저장 (AI 추천 태그 포함)
-     */
-    private void saveEmptyResultMetadata(String query, List<String> suggestedTags, List<String> relatedTopics) {
-        try {
-            Optional<SearchMetadata> existing = searchMetadataRepository.findBySearchQuery(query);
-            SearchMetadata meta;
-
-            if (existing.isPresent()) {
-                meta = existing.get();
-                meta.setIntent("EMPTY_RESULT");
-                meta.setSuggestedTags(String.join(",", suggestedTags));
-                meta.setRelatedTopics(String.join(",", relatedTopics));
-            } else {
-                meta = SearchMetadata.builder()
-                        .searchQuery(query)
-                        .intent("EMPTY_RESULT")
-                        .suggestedTags(String.join(",", suggestedTags))
-                        .relatedTopics(String.join(",", relatedTopics))
-                        .build();
-            }
-
-            searchMetadataRepository.save(meta);
-            System.out.println("[Metadata] Saved empty result metadata for: " + query);
-        } catch (Exception e) {
-            System.err.println("[Metadata] Save failed: " + e.getMessage());
-        }
-    }
-
-    private List<PostResponseDto> toPostResponseDtos(List<Post> posts) {
-        // 1. 태그 일괄 조회
-        List<Long> postIds = posts.stream().map(Post::getId).collect(Collectors.toList());
-        List<Object[]> tagData = postTagRepository.findTagsByPostIds(postIds);
-
-        Map<Long, List<String>> tagsMap = tagData.stream()
-                .collect(Collectors.groupingBy(
-                        data -> (Long) data[0],
-                        Collectors.mapping(data -> (String) data[1], Collectors.toList())));
-
-        // 2. 작성자 닉네임, loginId 조회
-        List<Long> userIds = posts.stream().map(Post::getUserId).distinct().toList();
-        Map<Long, String> authorNameMap = userRepository.findIdNickNameLoginIdByIdIn(userIds).stream()
-                .collect(Collectors.toMap(
-                        com.skull.logbook.repository.UserRepository.UserIdNickNameLoginIdProjection::getId,
-                        com.skull.logbook.repository.UserRepository.UserIdNickNameLoginIdProjection::getNickName,
-                        (a, b) -> a));
-        Map<Long, String> authorLoginIdMap = userRepository.findIdNickNameLoginIdByIdIn(userIds).stream()
-                .collect(Collectors.toMap(
-                        com.skull.logbook.repository.UserRepository.UserIdNickNameLoginIdProjection::getId,
-                        com.skull.logbook.repository.UserRepository.UserIdNickNameLoginIdProjection::getLoginId,
-                        (a, b) -> a));
-
-        // 3. 좋아요 수 조회
-        Map<Long, Long> likeCountMap = Collections.emptyMap();
-        if (!postIds.isEmpty()) {
-            List<Object[]> likeCountData = postLikeRepository.countLikesByPostIds(postIds);
-            likeCountMap = likeCountData.stream()
-                    .collect(Collectors.toMap(row -> (Long) row[0], row -> (Long) row[1], (a, b) -> a));
-        }
-
-        Map<Long, Long> finalLikeCountMap = likeCountMap;
-        return posts.stream()
-                .map(post -> new PostResponseDto(
-                        post.getId(),
-                        String.valueOf(post.getUserId()),
-                        authorNameMap.getOrDefault(post.getUserId(), ""),
-                        authorLoginIdMap.getOrDefault(post.getUserId(), ""),
-                        post.getTitle(),
-                        post.getContent(),
-                        post.getCreatedAt().toString(),
-                        post.getUpdatedAt().toString(),
-                        tagsMap.getOrDefault(post.getId(), new ArrayList<>()),
-                        Boolean.TRUE.equals(post.getIsActive()),
-                        finalLikeCountMap.getOrDefault(post.getId(), 0L),
-                        false))
-                .collect(Collectors.toList());
     }
 }

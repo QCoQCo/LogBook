@@ -98,15 +98,20 @@ file:
         username: ${SFTP_USERNAME}
         password: ${SFTP_PASSWORD}
         uploadPath: ${SFTP_UPLOADPATH}
+        # 서버 신원 확인용 호스트 키. `ssh-keyscan -t ed25519 -p <포트> <호스트>` 출력 한 줄 (비우면 검증하지 않음)
+        host-key: ${SFTP_HOST_KEY:}
 
 llm:
     google:
         api-key: ${LLM_GOOGLE_API_KEY}
-        models: 'gemini-2.0-flash,gemini-2.0-flash-lite,gemini-2.0-flash-001'
+        # 종료 일정: https://ai.google.dev/gemini-api/docs/deprecations
+        models: 'gemini-3.5-flash-lite,gemini-2.5-flash-lite'
 
 app:
+    # API와 WebSocket을 호출할 수 있는 프론트 주소 (쉼표 구분)
+    allowed-origins: http://localhost:5173
     oauth2:
-        authorized-redirect-uris: http://localhost:5173/oauth2/redirect,http://proxogus.codns.com:9008/oauth2/redirect
+        authorized-redirect-uris: http://localhost:5173/oauth2/redirect,http://proxogus.codns.com:9008/oauth2/redirect,https://logbooks.cc/oauth2/redirect
     role-toggle:
         # 헤더 USER/ADMIN 전환 버튼을 쓸 수 있는 사용자 id (쉼표 구분, 비우면 기능 비활성화)
         allowed-user-ids: ${ROLE_TOGGLE_USER_IDS:1}

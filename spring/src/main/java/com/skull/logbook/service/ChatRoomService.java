@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
@@ -24,14 +25,15 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequiredArgsConstructor
 public class ChatRoomService {
 
-    // 비로그인 사용자가 읽을 수 있는 방 (프론트 ChatRoomList의 비로그인 목록과 동일)
-    private static final String GUEST_ROOM_NAME = "일반 채팅방";
+    // 비로그인 사용자가 읽을 수 있는 방의 키 (프론트 chatService.js의 GUEST_ROOM_KEY, firestore.rules와 동일)
+    private static final String GUEST_ROOM_KEY = "일반 채팅방";
 
     // 비공개방 비밀번호가 4자리이므로 대입 공격 방지
     private static final int MAX_PASSWORD_ATTEMPTS = 5;
     private static final long PASSWORD_LOCK_MILLIS = 5 * 60 * 1000L;
 
     // 프론트 채팅방 모달의 입력 제한과 동일
+    private static final int MAX_NAME_LENGTH = 30;
     private static final int PASSWORD_LENGTH = 4;
     private static final int MIN_CAPACITY = 2;
     private static final int MAX_CAPACITY = 500;
@@ -72,11 +74,7 @@ public class ChatRoomService {
     @Transactional
     public ChatRoom createRoom(String creatorLoginId, CreateChatRoomRequestDto dto) {
         User creator = userService.getUserByLoginId(creatorLoginId);
-        String name = dto.getName() != null ? dto.getName().trim() : "";
-        if (name.isEmpty()) {
-            throw new IllegalArgumentException("채팅방 이름을 입력해주세요.");
-        }
-        requireUsableRoomName(name);
+        String name = requireAvailableName(dto.getName(), 0L);
         int capacity = dto.getCapacity() != null && dto.getCapacity() > 0 ? dto.getCapacity() : 50;
         boolean isPrivate = Boolean.TRUE.equals(dto.getIsPrivate());
         String encodedPassword = null;
@@ -86,6 +84,7 @@ public class ChatRoomService {
 
         ChatRoom room = ChatRoom.builder()
                 .name(name)
+                .roomKey(UUID.randomUUID().toString().replace("-", ""))
                 .admin(creator.getNickName())
                 .loginId(creator.getLoginId())
                 .isSystem(false)
@@ -101,14 +100,14 @@ public class ChatRoomService {
         if (firebaseService.isEnabled()) {
             firebaseService.saveRoomAccess(List.of(toRoomAccess(saved)));
             if (isPrivate) {
-                firebaseService.addRoomMember(FirebaseService.collectionName(name), creator.getId());
+                firebaseService.addRoomMember(FirebaseService.collectionName(saved.getRoomKey()), creator.getId());
             }
         }
         return saved;
     }
 
     /**
-     * 채팅방 설명, 정원, 공개 여부, 비밀번호 수정. 일반 방은 만든 사람, 기본 방은 관리자만 가능.
+     * 채팅방 이름, 설명, 정원, 공개 여부, 비밀번호 수정. 일반 방은 만든 사람, 기본 방은 관리자만 가능.
      * 비공개로 바꾸거나 비밀번호를 바꾸면 다른 사람의 입장 기록을 지워 새 비밀번호를 입력해야 들어올 수 있게 한다.
      */
     @Transactional
@@ -118,6 +117,10 @@ public class ChatRoomService {
         User requester = userService.getUserByLoginId(requesterLoginId);
         requireEditable(room, requester);
 
+        String name = room.getName();
+        if (dto.getName() != null && !dto.getName().trim().equals(name)) {
+            name = requireAvailableName(dto.getName(), roomId);
+        }
         String description = dto.getDescription() != null ? dto.getDescription().trim() : room.getDescription();
         if (dto.getDescription() != null && description.length() > MAX_DESCRIPTION_LENGTH) {
             throw new IllegalArgumentException("설명은 " + MAX_DESCRIPTION_LENGTH + "자 이하로 입력해주세요.");
@@ -129,8 +132,8 @@ public class ChatRoomService {
 
         boolean wasPrivate = Boolean.TRUE.equals(room.getIsPrivate());
         boolean isPrivate = dto.getIsPrivate() != null ? dto.getIsPrivate() : wasPrivate;
-        if (isPrivate && GUEST_ROOM_NAME.equals(room.getName())) {
-            throw new IllegalArgumentException("일반 채팅방은 비공개로 바꿀 수 없습니다.");
+        if (isPrivate && GUEST_ROOM_KEY.equals(room.getRoomKey())) {
+            throw new IllegalArgumentException("비로그인 사용자도 보는 채팅방이라 비공개로 바꿀 수 없습니다.");
         }
         boolean passwordChanged = isPrivate && dto.getPassword() != null && !dto.getPassword().isEmpty();
         String password = null;
@@ -146,12 +149,12 @@ public class ChatRoomService {
             password = room.getPassword();
         }
 
-        room.updateSettings(description, capacity, isPrivate, password);
+        room.updateSettings(name, description, capacity, isPrivate, password);
         ChatRoom saved = chatRoomRepository.saveAndFlush(room);
 
         // Firestore 반영이 실패하면 예외로 DB 변경도 롤백됨. 중간에 실패해도 방이 더 열리지 않는 순서로 처리한다.
         if (firebaseService.isEnabled() && (isPrivate != wasPrivate || passwordChanged)) {
-            String collectionName = FirebaseService.collectionName(room.getName());
+            String collectionName = FirebaseService.collectionName(room.getRoomKey());
             if (isPrivate) {
                 // 수정한 사람은 먼저 등록해 대화가 끊기지 않게 함
                 firebaseService.addRoomMember(collectionName, requester.getId());
@@ -177,17 +180,27 @@ public class ChatRoomService {
     public void deleteRoom(Long roomId, String requesterLoginId) {
         ChatRoom room = chatRoomRepository.findById(roomId)
                 .orElseThrow(() -> new IllegalArgumentException("채팅방을 찾을 수 없습니다."));
-        if (Boolean.TRUE.equals(room.getIsSystem())) {
-            throw new IllegalArgumentException("기본 채팅방은 삭제할 수 없습니다.");
-        }
         if (!room.getLoginId().equals(requesterLoginId)) {
             throw new IllegalArgumentException("본인이 생성한 채팅방만 삭제할 수 있습니다.");
+        }
+        delete(room);
+    }
+
+    /** 관리자: 만든 사람과 관계없이 삭제 */
+    public void deleteRoomByAdmin(Long roomId) {
+        delete(chatRoomRepository.findById(roomId)
+                .orElseThrow(() -> new IllegalArgumentException("채팅방을 찾을 수 없습니다.")));
+    }
+
+    private void delete(ChatRoom room) {
+        if (Boolean.TRUE.equals(room.getIsSystem())) {
+            throw new IllegalArgumentException("기본 채팅방은 삭제할 수 없습니다.");
         }
         chatRoomRepository.delete(room);
 
         if (firebaseService.isEnabled()) {
             try {
-                firebaseService.deleteRoomData(room.getName(), FirebaseService.collectionName(room.getName()));
+                firebaseService.deleteRoomData(room.getRoomKey(), FirebaseService.collectionName(room.getRoomKey()));
             } catch (RuntimeException e) {
                 // 방은 이미 삭제됨. 접근 정보가 남으면 규칙이 계속 허용하므로 로그로 남겨 수동 정리
                 log.error("채팅방 Firestore 데이터 정리 실패: {}", room.getName(), e);
@@ -210,19 +223,21 @@ public class ChatRoomService {
         }
 
         String attemptKey = userId + ":" + roomId;
-        PasswordAttempts attempts = passwordAttempts.get(attemptKey);
-        if (attempts != null && attempts.isLocked()) {
-            throw new IllegalArgumentException("비밀번호 시도 횟수를 초과했습니다. 잠시 후 다시 시도해주세요.");
-        }
+        // 동시에 여러 번 보내도 제한을 넘지 못하도록, 비밀번호를 비교하기 전에 시도 횟수부터 늘린다
+        passwordAttempts.compute(attemptKey, (key, old) -> {
+            if (old != null && old.isLocked()) {
+                throw new IllegalArgumentException("비밀번호 시도 횟수를 초과했습니다. 잠시 후 다시 시도해주세요.");
+            }
+            return old == null ? PasswordAttempts.first() : old.next();
+        });
 
         if (!matchesPassword(room.getPassword(), inputPassword)) {
-            passwordAttempts.merge(attemptKey, PasswordAttempts.first(), (old, ignored) -> old.next());
             return false;
         }
 
         passwordAttempts.remove(attemptKey);
         if (firebaseService.isEnabled()) {
-            firebaseService.addRoomMember(FirebaseService.collectionName(room.getName()), userId);
+            firebaseService.addRoomMember(FirebaseService.collectionName(room.getRoomKey()), userId);
         }
         return true;
     }
@@ -237,26 +252,28 @@ public class ChatRoomService {
         return stored.equals(inputPassword);
     }
 
-    // 특수문자를 제거한 컬렉션 이름이 겹치면 다른 방의 메시지를 읽게 되므로 생성을 막음
-    private void requireUsableRoomName(String name) {
-        String collectionName = FirebaseService.collectionName(name);
-        if (collectionName.equals(FirebaseService.collectionName(""))) {
-            throw new IllegalArgumentException("채팅방 이름에는 한글, 영문 또는 숫자가 포함되어야 합니다.");
+    // 저장 위치는 키로 나뉘므로 이름은 목록에서 헷갈리지 않게 같은 이름만 막음
+    private String requireAvailableName(String input, Long ownRoomId) {
+        String name = input != null ? input.trim() : "";
+        if (name.isEmpty()) {
+            throw new IllegalArgumentException("채팅방 이름을 입력해주세요.");
         }
-        for (ChatRoom existing : chatRoomRepository.findAllByOrderByIdAsc()) {
-            if (FirebaseService.collectionName(existing.getName()).equals(collectionName)) {
-                throw new IllegalArgumentException("이미 비슷한 이름의 채팅방이 있습니다.");
-            }
+        if (name.length() > MAX_NAME_LENGTH) {
+            throw new IllegalArgumentException("채팅방 이름은 " + MAX_NAME_LENGTH + "자 이하로 입력해주세요.");
         }
+        if (chatRoomRepository.existsByNameAndIdNot(name, ownRoomId)) {
+            throw new IllegalArgumentException("이미 같은 이름의 채팅방이 있습니다.");
+        }
+        return name;
     }
 
     private FirebaseService.RoomAccess toRoomAccess(ChatRoom room) {
         boolean isPrivate = Boolean.TRUE.equals(room.getIsPrivate());
         return new FirebaseService.RoomAccess(
-                FirebaseService.collectionName(room.getName()),
+                FirebaseService.collectionName(room.getRoomKey()),
                 room.getName(),
                 isPrivate,
-                !isPrivate && GUEST_ROOM_NAME.equals(room.getName()));
+                !isPrivate && GUEST_ROOM_KEY.equals(room.getRoomKey()));
     }
 
     private record PasswordAttempts(int failures, long lockedUntil) {

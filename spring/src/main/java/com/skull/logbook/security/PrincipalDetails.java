@@ -112,6 +112,7 @@ public class PrincipalDetails implements UserDetails, OAuth2User {
 
     @Override
     public boolean isEnabled() {
-        return true;
+        // 삭제된 회원은 로그인할 수 없다 (JWT 인증은 user가 없고, 필터에서 따로 확인)
+        return user == null || !user.isDeleted();
     }
 }

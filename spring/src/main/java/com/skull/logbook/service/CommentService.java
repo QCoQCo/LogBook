@@ -37,6 +37,7 @@ public class CommentService {
         boolean isDeleted = p.getDeletedAt() != null;
         return new CommentResponseDto(
                 p.getId(),
+                p.getUserId(),
                 p.getNickName(),
                 p.getCommentId(),
                 isDeleted ? "삭제된 댓글입니다." : p.getContent(),
@@ -55,6 +56,18 @@ public class CommentService {
         // 2. 게시글(Post) 조회
         Post post = postRepository.findById(postId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 게시글입니다."));
+        if (post.isDeleted() || !Boolean.TRUE.equals(post.getIsActive())) {
+            throw new IllegalArgumentException("댓글을 쓸 수 없는 게시글입니다.");
+        }
+
+        // 답글이면 부모 댓글이 같은 게시글에 있어야 함
+        if (requestDto.getCommentId() != null) {
+            Comment parent = commentRepository.findById(requestDto.getCommentId())
+                    .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 댓글입니다."));
+            if (!parent.getPost().getId().equals(postId)) {
+                throw new IllegalArgumentException("다른 게시글의 댓글에는 답글을 쓸 수 없습니다.");
+            }
+        }
 
         // 3. 엔티티 생성 (Builder 사용)
         Comment comment = Comment.builder()

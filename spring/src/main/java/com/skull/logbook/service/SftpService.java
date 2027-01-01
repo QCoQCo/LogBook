@@ -1,15 +1,18 @@
 package com.skull.logbook.service;
 
 import com.jcraft.jsch.*;
+import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Properties;
 import java.util.Set;
 import java.util.Vector;
 import java.util.regex.Pattern;
@@ -33,6 +36,12 @@ public class SftpService {
     @Value("${file.upload.uploadPath}")
     private String uploadPath;
 
+    /** SFTP 서버 호스트 키 (ssh-keyscan 출력 한 줄). 비어 있으면 서버 신원을 확인하지 않음 */
+    @Value("${file.upload.host-key:}")
+    private String hostKey;
+
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+
     // 경로 조작(../) 방지: 경로 한 칸에 허용되는 문자 (UUID, 파일명.확장자, temp 등)
     private static final Pattern SAFE_SEGMENT = Pattern.compile("^[A-Za-z0-9_-]+(\\.[A-Za-z0-9]+)?$");
     private static final Set<String> ALLOWED_SUB_FOLDERS = Set.of("profile", "blogItems");
@@ -52,6 +61,48 @@ public class SftpService {
     private static void requireAllowedSubFolder(String subFolder) {
         if (!ALLOWED_SUB_FOLDERS.contains(subFolder)) {
             throw new IllegalArgumentException("허용되지 않는 폴더입니다.");
+        }
+    }
+
+    @PostConstruct
+    void warnWithoutHostKey() {
+        if (hostKey.isBlank()) {
+            log.warn("SFTP_HOST_KEY가 없어 SFTP 서버의 호스트 키를 검증하지 않습니다.");
+        }
+    }
+
+    private Session connect() throws JSchException {
+        JSch jsch = new JSch();
+        if (!hostKey.isBlank()) {
+            jsch.setKnownHosts(new ByteArrayInputStream((hostKey.trim() + "\n").getBytes(StandardCharsets.UTF_8)));
+        }
+        Session session = jsch.getSession(username, host, port);
+        session.setPassword(password);
+        session.setConfig("StrictHostKeyChecking", hostKey.isBlank() ? "no" : "yes");
+        session.connect(CONNECT_TIMEOUT_MS);
+        return session;
+    }
+
+    /**
+     * 사용자별 폴더 경로. 업로드·조회·이동·삭제가 모두 이 경로를 쓴다.
+     * uploadPath가 /로 시작하면 절대 경로, 아니면 SFTP 계정의 접속 위치 기준 경로다.
+     */
+    private String userDir(String subFolder, Long userId) {
+        return uploadPath.replace("\\", "/").replaceAll("/+$", "") + "/" + subFolder + "/" + userId;
+    }
+
+    /** 없는 상위 폴더부터 차례로 만든다 */
+    private static void createDirectories(ChannelSftp channelSftp, String dir) throws SftpException {
+        for (int end = dir.indexOf('/', 1); ; end = dir.indexOf('/', end + 1)) {
+            String path = end < 0 ? dir : dir.substring(0, end);
+            try {
+                channelSftp.stat(path);
+            } catch (SftpException e) {
+                channelSftp.mkdir(path);
+            }
+            if (end < 0) {
+                return;
+            }
         }
     }
 
@@ -80,83 +131,24 @@ public class SftpService {
             throw new IllegalArgumentException("허용되지 않는 이미지 확장자입니다.");
         }
         String savedFilename = java.util.UUID.randomUUID().toString() + extension;
-        // SFTP 서버 상의 저장 경로: uploadPath/{subFolder}/{userId}/
-
-        StringBuilder remoteDirBuilder = new StringBuilder();
-        remoteDirBuilder.append(uploadPath)
-                .append("/")
-                .append(subFolder)
-                .append("/")
-                .append(userId);
-
-        if (extraPaths != null) {
-            for (String path : extraPaths) {
-                if (path != null && !path.isBlank()) {
-                    remoteDirBuilder.append("/").append(path);
-                }
-            }
+        // SFTP 서버 상의 저장 경로: uploadPath/{subFolder}/{userId}/{extraPaths}
+        String remoteDir = userDir(subFolder, userId);
+        if (extraPaths != null && extraPaths.length > 0) {
+            remoteDir += "/" + String.join("/", extraPaths);
         }
-
-        String remoteDir = remoteDirBuilder.toString();
-
         String remoteFilePath = remoteDir + "/" + savedFilename;
 
-        log.debug("=== SftpService.uploadFile Started ===");
-        log.debug("Host: " + host + ", Port: " + port);
-        log.debug("Username: " + username);
-        log.debug("Upload Path (Target): " + remoteFilePath);
-        log.debug("remoteDir: " + remoteDir);
-
         try {
-            JSch jsch = new JSch();
-            session = jsch.getSession(username, host, port);
-            session.setPassword(password);
-
-            Properties config = new Properties();
-            config.put("StrictHostKeyChecking", "no");
-            session.setConfig(config);
-            session.connect();
-
+            session = connect();
             Channel channel = session.openChannel("sftp");
             channel.connect();
             channelSftp = (ChannelSftp) channel;
 
-            // 디렉토리 생성 로직 수정 (상대경로/절대경로 모두 대응)
-            // uploadPath + subFolder + userId 순서로 진입
-            // "/"로 분리하여 한 단계씩 cd 시도 -> 실패 시 mkdir -> cd 반복
-
-            String targetFullPath = remoteDir;
-            // 경로 구분자 통일
-            targetFullPath = targetFullPath.replace("\\", "/");
-            String[] pathParts = targetFullPath.split("/");
-
-            log.debug("Processing path parts for: " + targetFullPath);
-
-            for (String part : pathParts) {
-                if (part.isEmpty())
-                    continue; // 절대경로의 첫 부분 혹은 중복 슬래시 무시
-
-                try {
-                    channelSftp.cd(part);
-                    log.debug("cd success: " + part);
-                } catch (SftpException e) {
-                    log.debug("cd failed for " + part + ", trying mkdir. Error: " + e.getMessage());
-                    try {
-                        channelSftp.mkdir(part);
-                        channelSftp.cd(part);
-                        log.debug("mkdir & cd success: " + part);
-                    } catch (SftpException mkdirEx) {
-                        log.debug("mkdir failed for " + part + ": " + mkdirEx.getMessage());
-                        // 여기서 에러가 나면 멈추지 않고 진행해 볼 수도 있지만,
-                        // 다음 경로로 진입 못하면 어차피 업로드 실패함.
-                        throw new IOException("Failed to create directory: " + part, mkdirEx);
-                    }
-                }
-            }
+            createDirectories(channelSftp, remoteDir);
 
             // 파일 업로드
             try (InputStream inputStream = file.getInputStream()) {
-                channelSftp.put(inputStream, savedFilename);
+                channelSftp.put(inputStream, remoteFilePath);
             }
 
             log.info("SFTP Upload Success: {}", remoteFilePath);
@@ -199,15 +191,7 @@ public class SftpService {
         ChannelSftp channelSftp = null;
 
         try {
-            JSch jsch = new JSch();
-            session = jsch.getSession(username, host, port);
-            session.setPassword(password);
-
-            Properties config = new Properties();
-            config.put("StrictHostKeyChecking", "no");
-            session.setConfig(config);
-            session.connect();
-
+            session = connect();
             channelSftp = (ChannelSftp) session.openChannel("sftp");
             channelSftp.connect();
 
@@ -250,18 +234,8 @@ public class SftpService {
                 }
 
                 // 안전하게 server-side userId로 재조합
-                StringBuilder safePathBuilder = new StringBuilder();
-                safePathBuilder.append(uploadPath);
-                for (int i = 1; i < parts.length; i++) {
-                    if (i == 2) { // userId 부분은 서버값으로 교체
-                        safePathBuilder.append("/").append(userId);
-                    } else {
-                        safePathBuilder.append("/").append(parts[i]);
-                    }
-                }
-
-                String fullPath = safePathBuilder.toString();
-                if (!fullPath.startsWith("/")) fullPath = "/" + fullPath;
+                String fullPath = userDir("blogItems", userId) + "/"
+                        + String.join("/", Arrays.copyOfRange(parts, 3, parts.length));
 
                 try {
                     channelSftp.lstat(fullPath);
@@ -277,8 +251,7 @@ public class SftpService {
                 log.warn("잘못된 sessionId, temp 폴더 삭제 생략: {}", sessionId);
                 return;
             }
-            String tempFolder = uploadPath + "/blogItems/" + userId + "/temp/" + sessionId;
-            if (!tempFolder.startsWith("/")) tempFolder = "/" + tempFolder;
+            String tempFolder = userDir("blogItems", userId) + "/temp/" + sessionId;
 
             try {
                 Vector<ChannelSftp.LsEntry> remainingFiles = channelSftp.ls(tempFolder);
@@ -317,19 +290,10 @@ public class SftpService {
         }
 
         // 경로: uploadPath/{subFolder}/{userId}/{filename}
-        String targetFullPath = uploadPath + "/" + subFolder + "/" + userId + "/" + relativePath;
-        targetFullPath = targetFullPath.replace("\\", "/");
+        String targetFullPath = userDir(subFolder, userId) + "/" + relativePath;
 
         try {
-            JSch jsch = new JSch();
-            session = jsch.getSession(username, host, port);
-            session.setPassword(password);
-
-            Properties config = new Properties();
-            config.put("StrictHostKeyChecking", "no");
-            session.setConfig(config);
-            session.connect();
-
+            session = connect();
             Channel channel = session.openChannel("sftp");
             channel.connect();
             channelSftp = (ChannelSftp) channel;
@@ -371,27 +335,10 @@ public class SftpService {
         }
 
         try {
-            // uploadPath는 반드시 서버의 절대경로여야 함
-            // 예: /home/ubuntu/images
-            String basePath = uploadPath + "/" + subFolder + "/" + userId;
-            String tempSessionPath = basePath + "/temp/" + editId;
-            String finalDir = basePath;
+            String finalDir = userDir(subFolder, userId);
+            String tempSessionPath = finalDir + "/temp/" + editId;
 
-            // 절대경로 보장 (앞에 / 없으면 붙이기)
-            
-            if (!basePath.startsWith("/")) basePath = "/" + basePath;
-            if (!tempSessionPath.startsWith("/")) tempSessionPath = "/" + tempSessionPath;
-            if (!finalDir.startsWith("/")) finalDir = "/" + finalDir;
-
-            JSch jsch = new JSch();
-            session = jsch.getSession(username, host, port);
-            session.setPassword(password);
-
-            Properties config = new Properties();
-            config.put("StrictHostKeyChecking", "no");
-            session.setConfig(config);
-            session.connect();
-
+            session = connect();
             channelSftp = (ChannelSftp) session.openChannel("sftp");
             channelSftp.connect();
 
@@ -429,7 +376,6 @@ public class SftpService {
                         // 존재하지 않으면 무시
                     }
 
-                    // 절대경로 rename
                     channelSftp.rename(from, to);
 
                     log.info("파일 이동 성공: {}", filename);

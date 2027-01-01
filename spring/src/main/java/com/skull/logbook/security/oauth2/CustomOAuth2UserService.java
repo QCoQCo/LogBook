@@ -1,7 +1,9 @@
 package com.skull.logbook.security.oauth2;
 
 import com.skull.logbook.constant.AuthProvider;
+import com.skull.logbook.entity.Blog;
 import com.skull.logbook.entity.User;
+import com.skull.logbook.repository.BlogRepository;
 import com.skull.logbook.repository.UserRepository;
 import com.skull.logbook.security.PrincipalDetails;
 import lombok.RequiredArgsConstructor;
@@ -13,12 +15,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 @RequiredArgsConstructor
 public class CustomOAuth2UserService extends DefaultOAuth2UserService {
 
     private final UserRepository userRepository;
+    private final BlogRepository blogRepository;
 
     @Override
     @Transactional
@@ -41,31 +45,51 @@ public class CustomOAuth2UserService extends DefaultOAuth2UserService {
             throw new OAuth2AuthenticationException("지원하지 않는 소셜 로그인입니다.");
         }
 
-        final OAuth2UserInfo finalUserInfo = oAuth2UserInfo; // 람다식 사용을 위해 effectively final 변수 생성
-        String providerId = oAuth2UserInfo.getProviderId();
-        String email = oAuth2UserInfo.getEmail();
-        String loginId = provider + "_" + providerId; // 소셜 로그인용 유니크 아이디 생성
+        User user = findOrCreateUser(AuthProvider.valueOf(provider.toUpperCase()), oAuth2UserInfo);
+        return new PrincipalDetails(user, oAuth2User.getAttributes());
+    }
+
+    User findOrCreateUser(AuthProvider provider, OAuth2UserInfo userInfo) {
+        String providerId = userInfo.getProviderId();
+        String email = userInfo.getEmail();
 
         // 유저 찾기 또는 생성 (제공자와 제공자 아이디로 고유 식별)
-        User user = userRepository.findByProviderAndProviderId(AuthProvider.valueOf(provider.toUpperCase()), providerId)
-                .map(existingUser -> {
-                    // 이미 가입된 유저라면 정보 업데이트 (이메일 등 반영)
-                    existingUser.updateUserEmail(email);
-                    return existingUser;
-                })
-                .orElseGet(() -> {
-                    // 신규 가입
-                    return userRepository.save(User.builder()
-                            .loginId(loginId)
-                            .password(UUID.randomUUID().toString())
-                            .nickName(finalUserInfo.getName())
-                            .userEmail(email)
-                            .profilePhoto(finalUserInfo.getImageUrl())
-                            .provider(AuthProvider.valueOf(provider.toUpperCase()))
-                            .providerId(providerId)
-                            .build());
-                });
+        User user = userRepository.findByProviderAndProviderId(provider, providerId).orElse(null);
+        if (user == null) {
+            // 이메일은 필수 항목이라, 동의하지 않으면 가입할 수 없음
+            if (email == null || email.isBlank()) {
+                throw new OAuth2AuthenticationException("email_required");
+            }
+            user = userRepository.save(User.builder()
+                    .loginId(provider.name().toLowerCase() + "_" + providerId) // 소셜 로그인용 유니크 아이디 생성
+                    .password(UUID.randomUUID().toString())
+                    .nickName(availableNickName(userInfo.getName()))
+                    .userEmail(email)
+                    .profilePhoto(userInfo.getImageUrl())
+                    .provider(provider)
+                    .providerId(providerId)
+                    .build());
+        } else {
+            if (user.isDeleted() || user.isSuspended()) {
+                throw new OAuth2AuthenticationException("account_blocked");
+            }
+            // 이미 가입된 유저라면 정보 업데이트 (이메일 등 반영)
+            user.updateUserEmail(email);
+        }
 
-        return new PrincipalDetails(user, oAuth2User.getAttributes());
+        // 예전에 블로그 없이 가입된 소셜 회원도 여기서 만들어 줌
+        if (blogRepository.findByUserId(user.getId()).isEmpty()) {
+            blogRepository.save(Blog.builder().user(user).layout(Blog.DEFAULT_LAYOUT).build());
+        }
+        return user;
+    }
+
+    private String availableNickName(String name) {
+        String base = name == null || name.isBlank() ? "user" : name.trim();
+        String nickName = base;
+        while (userRepository.existsByNickName(nickName)) {
+            nickName = base + "_" + ThreadLocalRandom.current().nextInt(1000, 10000);
+        }
+        return nickName;
     }
 }

@@ -10,6 +10,13 @@ import lombok.*;
 @AllArgsConstructor
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Blog extends BaseDeletedEntity {
+    public static final String DEFAULT_LAYOUT = """
+            {
+              "layout": [],
+              "elements": []
+            }
+            """;
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;

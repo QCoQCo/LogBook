@@ -7,6 +7,8 @@ import jakarta.validation.constraints.NotBlank;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 
+import java.time.LocalDateTime;
+
 @Getter
 @AllArgsConstructor
 public class UserResponseDto {
@@ -24,6 +26,7 @@ public class UserResponseDto {
     private String profilePhoto;
     private String introduction;
     private String role;
+    private LocalDateTime suspendedUntil; // 관리자 목록에서만 내려줌
 
     public static UserResponseDto from(User user) {
         return new UserResponseDto(
@@ -33,6 +36,7 @@ public class UserResponseDto {
                 user.getUserEmail(),
                 user.getProfilePhoto(),
                 user.getIntroduction(),
-                user.getRole() != null ? user.getRole().name() : null);
+                user.getRole() != null ? user.getRole().name() : null,
+                user.getSuspendedUntil());
     }
 }

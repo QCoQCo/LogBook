@@ -48,11 +48,13 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	List<Post> findByTitleContainingOrContentContainingOrderByCreatedAtDesc(String title, String content,
 					Pageable pageable);
 
-	List<Post> findByDeletedAtIsNullAndIsActiveTrueAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-			String title, String content, Pageable pageable);
-
-	List<Post> findByDeletedAtIsNullAndTitleContainingOrContentContainingOrderByCreatedAtDesc(
-			String title, String content, Pageable pageable);
+	/** 제목·본문 검색. 삭제된 글은 항상, 비활성 글은 includeInactive가 아니면 제외 */
+	@Query("SELECT p FROM Post p WHERE p.deletedAt IS NULL " +
+					"AND (:includeInactive = true OR p.isActive = true) " +
+					"AND (LOCATE(:keyword, p.title) > 0 OR LOCATE(:keyword, p.content) > 0) " +
+					"ORDER BY p.createdAt DESC")
+	List<Post> searchByKeyword(@Param("keyword") String keyword,
+			@Param("includeInactive") boolean includeInactive, Pageable pageable);
 
 	@Query("SELECT DISTINCT p FROM Post p " +
 					"JOIN PostTag pt ON p.id = pt.post.id " +

@@ -28,7 +28,6 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
 	implementation 'org.springframework.boot:spring-boot-starter-security'
 	implementation 'org.springframework.boot:spring-boot-starter-oauth2-client'
-	implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-authorization-server'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-web'
 	implementation 'org.springframework.boot:spring-boot-starter-websocket'
@@ -39,8 +38,6 @@ dependencies {
     implementation 'io.jsonwebtoken:jjwt-api:0.11.5'
     runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.11.5'
     runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.11.5'
-    implementation 'com.fasterxml.jackson.core:jackson-databind'
-    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
 
 	// Firebase Custom Token 서명 및 Firestore REST API 호출용 서비스 계정 인증
 	implementation 'com.google.auth:google-auth-library-oauth2-http:1.30.0'
@@ -48,8 +45,8 @@ dependencies {
 	// .env 파일 로드 (DB, SFTP 등 환경 변수)
 	implementation 'io.github.cdimascio:dotenv-java:3.0.2'
 
-	// SFTP 접속을 위한 JSch 라이브러리 추가
-	implementation 'com.jcraft:jsch:0.1.55'
+	// SFTP 접속을 위한 JSch 라이브러리 (유지보수되는 포크, 패키지명은 com.jcraft.jsch 그대로)
+	implementation 'com.github.mwiede:jsch:2.28.10'
 
 	// Link 페이지 meta data 파싱을 위한 jsoup 추가
 	implementation 'org.jsoup:jsoup:1.17.2'
@@ -59,7 +56,6 @@ dependencies {
 	runtimeOnly 'com.mysql:mysql-connector-j'
 	annotationProcessor 'org.projectlombok:lombok'
 	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
-	testImplementation 'org.springframework.boot:spring-boot-starter-security-oauth2-authorization-server-test'
 	testImplementation 'org.springframework.boot:spring-boot-starter-security-test'
 	testImplementation 'org.springframework.boot:spring-boot-starter-validation-test'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'

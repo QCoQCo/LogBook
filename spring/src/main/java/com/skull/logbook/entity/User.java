@@ -9,6 +9,8 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDateTime;
+
 @Builder
 @AllArgsConstructor
 @Entity
@@ -53,6 +55,8 @@ public class User extends BaseDeletedEntity {
 
     private String providerId; // 구글 등 소셜 플랫폼의 고유 ID
 
+    private LocalDateTime suspendedUntil; // 신고 처리로 정지된 계정의 정지 종료 시각
+
     public void updateProfile(String introduction, String profilePhoto, String nickName) {
         if (introduction != null) {
             this.introduction = introduction;
@@ -67,6 +71,15 @@ public class User extends BaseDeletedEntity {
 
     public void changePassword(String newPassword) {
         this.password = newPassword;
+    }
+
+    /** 정지 종료 시각 설정. null이면 정지를 해제한다. */
+    public void suspendUntil(LocalDateTime until) {
+        this.suspendedUntil = until;
+    }
+
+    public boolean isSuspended() {
+        return suspendedUntil != null && suspendedUntil.isAfter(LocalDateTime.now());
     }
 
     public void changeRole(Role role) {

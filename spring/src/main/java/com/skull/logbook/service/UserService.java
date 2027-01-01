@@ -2,21 +2,18 @@ package com.skull.logbook.service;
 
 import com.skull.logbook.dto.SignupRequestDto;
 import com.skull.logbook.dto.UserResponseDto;
-import com.skull.logbook.entity.AuthSession;
 import com.skull.logbook.entity.Blog;
 import com.skull.logbook.constant.Role;
 import com.skull.logbook.entity.User;
 import com.skull.logbook.repository.BlogRepository;
 import com.skull.logbook.repository.UserRepository;
-import com.skull.logbook.repository.AuthSessionRepository;
 import com.skull.logbook.security.JwtTokenProvider;
 import com.skull.logbook.security.PrincipalDetails;
 import lombok.RequiredArgsConstructor;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.Base64;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,22 +39,19 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final BlogRepository blogRepository;
-    private final AuthSessionRepository authSessionRepository; // [추가]
+    private final AuthSessionService authSessionService;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
     private final AuthenticationManagerBuilder authenticationManagerBuilder;
     private final SftpService sftpService;
+    private final BlogService blogService;
 
     // 헤더의 USER/ADMIN 전환 버튼을 쓸 수 있는 사용자 id 목록 (쉼표 구분, 비어 있으면 아무도 불가)
     @Value("${app.role-toggle.allowed-user-ids:}")
     private String roleToggleAllowedUserIds;
 
-    private static final String DEFAULT_LAYOUT = """
-            {
-              "layout": [],
-              "elements": []
-            }
-            """;
+    private static final int MAX_PUBLIC_USERS = 100;
+    private static final DateTimeFormatter SUSPENDED_UNTIL_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     public Long signup(SignupRequestDto requestDto) {
         if (userRepository.findByLoginId(requestDto.getLoginId()).isPresent()) {
@@ -89,7 +83,7 @@ public class UserService {
 
         Blog blog = Blog.builder()
                 .user(user)
-                .layout(DEFAULT_LAYOUT)
+                .layout(Blog.DEFAULT_LAYOUT)
                 .build();
 
         blogRepository.save(blog);
@@ -106,46 +100,24 @@ public class UserService {
         // 2. 실제 검증 (사용자 비밀번호 체크)
         Authentication authentication = authenticationManagerBuilder.getObject().authenticate(authenticationToken);
 
+        // 정지 안내는 비밀번호가 맞은 본인에게만 보여 준다
+        User user = getUserByLoginId(loginId);
+        if (user.isSuspended()) {
+            throw new AccessDeniedException("정지된 계정입니다. 정지 해제: "
+                    + user.getSuspendedUntil().format(SUSPENDED_UNTIL_FORMAT));
+        }
+
         // 3. 인증 정보를 기반으로 JWT 토큰 생성 (Access Token)
         String accessToken = jwtTokenProvider.createToken(authentication);
 
         // 4. Refresh Token 생성 및 세션 저장
-        User user = getUserByLoginId(loginId);
-        String refreshToken = java.util.UUID.randomUUID().toString();
-        // String refreshTokenHash = passwordEncoder.encode(refreshToken); // 해시해서 저장
-        String refreshTokenHash = hashToken(refreshToken);
-
-        AuthSession session = AuthSession.builder()
-                .userId(user.getId())
-                .refreshTokenHash(refreshTokenHash)
-                .issuedAt(java.time.LocalDateTime.now())
-                .lastUserAt(java.time.LocalDateTime.now())
-                .idleExpiredAt(java.time.LocalDateTime.now().plusDays(3)) // 3일
-                .absoluteExpiresAt(java.time.LocalDateTime.now().plusDays(7)) // 7일
-                .build();
-
-        authSessionRepository.save(session);
+        String refreshToken = authSessionService.createSession(user.getId());
 
         Map<String, String> tokens = new HashMap<>();
         tokens.put("accessToken", accessToken);
         tokens.put("refreshToken", refreshToken); // Raw 토큰은 사용자에게만 전달
 
         return tokens;
-    }
-
-    @Transactional
-    public void logout(String refreshToken) {
-        String refreshTokenHash = hashToken(refreshToken);
-        // 토큰으로 세션 찾아서 만료(Revoke) 처리
-        authSessionRepository.findByRefreshTokenHash(refreshTokenHash)
-                .ifPresent(session -> {
-                    // Update Query가 날아가도록 Entity에 setter나 메서드가 필요할 수 있음
-                    // 여기서는 간단히 Repository에서 Custom Query를 쓰거나,
-                    // Entity에 updateRevokedAt() 같은 메서드를 추가해야 함.
-                    // (일단 Entity에 setter가 없으므로 아래와 같이 가정)
-                    // session.revoke();
-                });
-        // *주의: AuthSession Entity에 'revokedAt'을 변경하는 메서드가 필요합니다!
     }
 
     public User getUserByLoginId(String loginId) {
@@ -156,53 +128,52 @@ public class UserService {
     // 공개 API(비로그인 조회 가능)이므로 이메일은 내려주지 않음
     public UserResponseDto getBlogOwner(String loginId) {
         return userRepository.findForUserResponseByLoginId(loginId)
-                .map(p -> new UserResponseDto(
-                        p.getId(),
-                        p.getLoginId(),
-                        p.getNickName(),
-                        null,
-                        p.getProfilePhoto(),
-                        p.getIntroduction(),
-                        p.getRole() != null ? p.getRole().name() : null))
+                .map(this::toPublicDto)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 회원입니다."));
     }
 
     /** 채팅/헤더 등에서 프로필 표시용 사용자 목록 (공개 정보만, 삭제 제외, limit로 조회 수 제한) */
-    public List<UserResponseDto> getAllUsers(int limit) {
-        return getUserList(limit, false);
+    /** 공개 프로필 조회. 비로그인도 호출하므로 전체 목록, 이메일, 역할은 내려주지 않음 */
+    @Transactional(readOnly = true)
+    public List<UserResponseDto> getPublicUsers(List<Long> ids, List<String> loginIds) {
+        if (ids.size() + loginIds.size() > MAX_PUBLIC_USERS) {
+            throw new IllegalArgumentException("한 번에 " + MAX_PUBLIC_USERS + "명까지 조회할 수 있습니다.");
+        }
+        return userRepository.findForUserResponseByIdInOrLoginIdIn(ids, loginIds).stream()
+                .map(this::toPublicDto)
+                .toList();
+    }
+
+    private UserResponseDto toPublicDto(UserRepository.UserListProjection p) {
+        return new UserResponseDto(
+                p.getId(),
+                p.getLoginId(),
+                p.getNickName(),
+                null,
+                p.getProfilePhoto(),
+                p.getIntroduction(),
+                null,
+                null);
     }
 
     /** 관리자 회원 관리용 목록 (이메일 포함) */
     public List<UserResponseDto> getAllUsersForAdmin(int limit) {
-        return getUserList(limit, true);
-    }
-
-    private List<UserResponseDto> getUserList(int limit, boolean includeEmail) {
         int safeLimit = Math.min(Math.max(1, limit), 1000);
         return userRepository.findAllForUserList(PageRequest.of(0, safeLimit)).stream()
                 .map(p -> new UserResponseDto(
                         p.getId(),
                         p.getLoginId(),
                         p.getNickName(),
-                        includeEmail ? p.getUserEmail() : null,
+                        p.getUserEmail(),
                         p.getProfilePhoto(),
                         p.getIntroduction(),
-                        p.getRole() != null ? p.getRole().name() : null))
+                        p.getRole() != null ? p.getRole().name() : null,
+                        p.getSuspendedUntil()))
                 .collect(Collectors.toList());
     }
 
-    private String hashToken(String token) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(token.getBytes(StandardCharsets.UTF_8));
-            return Base64.getEncoder().encodeToString(hash);
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new RuntimeException("SHA-256 algorithm not found", e);
-        }
-    }
-
-    @Transactional
-    public User updateUserProfile(Long userId, MultipartFile file, String introduction, String nickName)
+    @Transactional(rollbackFor = IOException.class)
+    public User updateUserProfile(Long userId, MultipartFile file, String introduction, String nickName, String layout)
             throws IOException {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 회원입니다."));
@@ -214,53 +185,22 @@ public class UserService {
             }
         }
 
-        String profilePhotoUrl = user.getProfilePhoto();
+        user.updateProfile(introduction, null, nickName);
+        if (layout != null) {
+            blogService.updateBlogLayout(userId, layout);
+        }
 
         // 파일이 있으면 저장 로직 수행 (SFTP)
+        // DB 반영이 실패하면 올린 파일만 남으므로, 먼저 DB에 써 본 뒤 업로드한다
         if (file != null && !file.isEmpty()) {
             String contentType = file.getContentType();
             if (contentType == null || !contentType.startsWith("image/")) {
                 throw new IllegalArgumentException("이미지 파일만 업로드할 수 있습니다.");
             }
-            profilePhotoUrl = sftpService.uploadFile(file, "profile", userId);
+            userRepository.flush();
+            user.updateProfile(null, sftpService.uploadFile(file, "profile", userId), null);
         }
-
-        user.updateProfile(introduction, profilePhotoUrl, nickName);
         return user;
-    }
-
-    @Transactional
-    public String refreshToken(String refreshToken) {
-        String refreshTokenHash = hashToken(refreshToken);
-
-        AuthSession session = authSessionRepository.findByRefreshTokenHash(refreshTokenHash)
-                .orElseThrow(() -> new IllegalArgumentException("유효하지 않은 리프레시 토큰입니다."));
-
-        if (session.isExpired()) {
-            throw new IllegalArgumentException("만료된 세션입니다.");
-        }
-        if (session.getRevokedAt() != null) {
-            throw new IllegalArgumentException("폐기된 세션입니다.");
-        }
-
-        // [추가] 세션 연장 (활동 했으므로 3일(72시간) 더 늘려줌)
-        session.extendSession(72);
-
-        // 세션 정보로 유저를 찾고 -> 새 Access Token 발급
-        User user = userRepository.findById(session.getUserId())
-                .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 사용자입니다."));
-        // Authentication 객체 임의 생성 (권한 정보 등 필요 시 로직 추가)
-        // 여기서는 간단히 이름만 넣음
-        PrincipalDetails principal = new PrincipalDetails(user);
-
-        Authentication authentication =
-                new UsernamePasswordAuthenticationToken(
-                        principal,
-                        null,
-                        principal.getAuthorities()
-                );
-
-        return jwtTokenProvider.createToken(authentication);
     }
 
     @Transactional
@@ -410,5 +350,26 @@ public class UserService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 회원입니다."));
         user.softDelete();
+        authSessionService.deleteAll(userId);
+    }
+
+    /** 관리자: 사용자 정지. 이미 더 긴 정지 중이면 줄이지 않는다. */
+    @Transactional
+    public void suspendUser(Long userId, int days) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 회원입니다."));
+        LocalDateTime until = LocalDateTime.now().plusDays(days);
+        if (!user.isSuspended() || user.getSuspendedUntil().isBefore(until)) {
+            user.suspendUntil(until);
+        }
+        authSessionService.deleteAll(userId);
+    }
+
+    /** 관리자: 사용자 정지 해제 */
+    @Transactional
+    public void unsuspendUser(Long userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("존재하지 않는 회원입니다."));
+        user.suspendUntil(null);
     }
 }
